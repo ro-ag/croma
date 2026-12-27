@@ -16,6 +16,7 @@
 //! `#[non_exhaustive]`.
 
 pub mod agent;
+pub mod analysis;
 pub mod diagnostic;
 pub mod error;
 mod escape;
