@@ -35,6 +35,8 @@ pub enum Command {
     Dump(DumpArgs),
     /// Format an ABC file (canonical formatting, in the style of rustfmt/gofmt).
     Fmt(FmtArgs),
+    /// Print a score's outline and its harmony: keys, chords and cadences.
+    Analyze(AnalyzeArgs),
     /// Explain croma's non-standard ABC notations to an AI agent/LLM.
     ///
     /// Prints help topics for the `[I:cr <code>]` / `%%cr <code>` carriers — the
@@ -157,6 +159,28 @@ pub struct CheckArgs {
     pub file: PathBuf,
     #[command(flatten)]
     pub common: CommonArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct AnalyzeArgs {
+    /// The ABC file to analyze.
+    pub file: PathBuf,
+    /// Only the harmony of these bars, counted from 1: `5` or `5-12`.
+    #[arg(long, value_parser = parse_bars)]
+    pub bars: Option<(u32, u32)>,
+    /// Only the harmony of this voice; repeat for several.
+    #[arg(long = "voice")]
+    pub voices: Vec<String>,
+    #[command(flatten)]
+    pub common: CommonArgs,
+}
+
+fn parse_bars(text: &str) -> Result<(u32, u32), String> {
+    let (first, last) = text.split_once('-').unwrap_or((text, text));
+    match (first.trim().parse(), last.trim().parse()) {
+        (Ok(first), Ok(last)) if 1 <= first && first <= last => Ok((first, last)),
+        _ => Err("expected a bar such as 5, or a range such as 5-12".to_owned()),
+    }
 }
 
 #[derive(Debug, Args)]

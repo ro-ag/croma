@@ -9,6 +9,29 @@ use serde_json::{Value, json};
 static NEXT_TEST_DIR: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
+fn analyze_prints_the_outline_and_the_harmony_of_the_bars_asked_for() {
+    let dir = TestDir::new("analyze");
+    let file = dir.path().join("tune.abc");
+    fs::write(
+        &file,
+        "X:1\nM:4/4\nL:1/4\nK:C\n[CEG]4 | [B,DFG]4 | [CEGc]4 |]\n",
+    )
+    .expect("write the tune");
+    let run = |arguments: &[&str]| {
+        let mut all = vec![os("analyze"), file.as_os_str()];
+        all.extend(arguments.iter().map(|argument| os(argument)));
+        let output = run_croma(all);
+        (output.status.success(), stdout(&output))
+    };
+    let (ok, text) = run(&["--bars", "2-3"]);
+    assert!(ok);
+    assert!(text.starts_with("bars: 3 | M:4/4 | K:C\n"), "{text}");
+    assert!(text.contains("\n2: G7/B V65\n3: C I\n"), "{text}");
+    assert!(!text.contains("\n1: "), "{text}");
+    assert!(!run(&["--bars", "3-2"]).0);
+}
+
+#[test]
 fn xml_emits_musicxml_to_stdout() {
     let input = basic_abc();
     let output = run_croma([os("xml"), input.as_os_str()]);

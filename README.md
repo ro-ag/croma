@@ -90,6 +90,10 @@ croma fmt --auto-fix tune.abc
 croma read score.musicxml --format abc
 croma musicxml2abc score.musicxml
 
+# Outline a score and analyze its harmony: keys, chords, cadences
+croma analyze examples/basic.abc
+croma analyze examples/basic.abc --bars 1-4
+
 # Explain croma's non-standard carrier notations to an AI agent / LLM
 croma agent
 croma agent xvoice-slur
