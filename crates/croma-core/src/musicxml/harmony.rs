@@ -352,3 +352,9 @@ fn parse_chord_tone(text: &str) -> Option<(ChordTone, &str)> {
     };
     Some((ChordTone { step, alter }, &text[consumed..]))
 }
+
+/// The root letter of a complete chord symbol, or `None` when `text` is not one.
+#[cfg(feature = "musicxml-reader")]
+pub(crate) fn chord_symbol_root(text: &str) -> Option<char> {
+    parse_chord_symbol(text).map(|chord| chord.root_step)
+}

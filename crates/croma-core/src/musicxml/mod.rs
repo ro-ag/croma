@@ -138,6 +138,8 @@ struct MusicXmlWriter<'score> {
     /// events. Drives the engraving beam-grouping table (`None` = free meter).
     active_meter: Option<crate::model::MeterModel>,
     slur_numbers: SlurNumbers,
+    /// Ties are numbered the same way, on their own.
+    tie_numbers: SlurNumbers,
     lyric_hyphen_open: Vec<OpenLyricHyphen>,
     /// Per-tuplet-pair bracket decision (`true` = show bracket) for the sequence
     /// currently being written, under `TupletDisplay::EngravingDefault`. Empty
@@ -161,6 +163,7 @@ impl<'score> MusicXmlWriter<'score> {
             active_key: score.metadata.key.clone(),
             active_meter: score.metadata.meter.clone(),
             slur_numbers: SlurNumbers::default(),
+            tie_numbers: SlurNumbers::default(),
             lyric_hyphen_open: Vec::new(),
             tuplet_brackets: std::collections::HashMap::new(),
             diagnostics: Vec::new(),
@@ -304,6 +307,19 @@ impl SequenceEvent<'_> {
         }
     }
 
+    /// The attachments of every note in the event: a chord's own, which are its
+    /// first note's, and those of its other notes.
+    fn note_attachments(&self) -> impl Iterator<Item = &EventAttachments> {
+        let members = match self {
+            Self::Timed(event) => match &event.kind {
+                TimedEventKind::Chord(chord) => chord.members.get(1..).unwrap_or_default(),
+                _ => &[],
+            },
+            Self::Overlay(_) => &[],
+        };
+        std::iter::once(self.attachments()).chain(members.iter().map(|member| &member.attachments))
+    }
+
     fn advances_time(&self) -> bool {
         match self {
             Self::Timed(event) => matches!(
@@ -434,7 +450,7 @@ impl SlurNumbers {
         number
     }
 
-    fn start(&mut self, slur_voice_key: &str, pair_id: u32) -> u32 {
+    pub(crate) fn start(&mut self, slur_voice_key: &str, pair_id: u32) -> u32 {
         if let Some(active) = self
             .active
             .iter()
@@ -443,12 +459,7 @@ impl SlurNumbers {
             return active.number;
         }
 
-        let preferred = pair_id.max(1);
-        let number = if self.number_is_active(preferred) {
-            self.lowest_available_number()
-        } else {
-            preferred
-        };
+        let number = self.lowest_available_number();
         self.active.push(ActiveSlurNumber {
             slur_voice_key: slur_voice_key.to_owned(),
             pair_id,
@@ -457,7 +468,7 @@ impl SlurNumbers {
         number
     }
 
-    fn stop(&mut self, slur_voice_key: &str, pair_id: u32) -> u32 {
+    pub(crate) fn stop(&mut self, slur_voice_key: &str, pair_id: u32) -> u32 {
         let Some(index) = self.active.iter().position(|active| {
             active.slur_voice_key == slur_voice_key && active.pair_id == pair_id
         }) else {
@@ -466,13 +477,11 @@ impl SlurNumbers {
         self.active.remove(index).number
     }
 
+    /// The lowest free number; MusicXML's `number-level` ends at 16.
     fn lowest_available_number(&self) -> u32 {
-        for number in 1..=u32::MAX {
-            if !self.number_is_active(number) {
-                return number;
-            }
-        }
-        u32::MAX
+        (1..=16)
+            .find(|number| !self.number_is_active(*number))
+            .unwrap_or(16)
     }
 
     fn number_is_active(&self, number: u32) -> bool {
@@ -644,12 +653,7 @@ trait FractionExt {
 
 impl FractionExt for Fraction {
     fn subtract(self, other: Self) -> Self {
-        let numerator = self
-            .numerator
-            .saturating_mul(other.denominator)
-            .saturating_sub(other.numerator.saturating_mul(self.denominator));
-        let denominator = self.denominator.saturating_mul(other.denominator);
-        Fraction::new(numerator, denominator)
+        self.saturating_sub(other)
     }
 }
 
@@ -657,6 +661,8 @@ fn escape_xml(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {
+            // XML 1.0 has no way to write these, not even as a reference.
+            '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {}
             '&' => escaped.push_str("&amp;"),
             '<' => escaped.push_str("&lt;"),
             '>' => escaped.push_str("&gt;"),
@@ -694,6 +700,19 @@ fn variable_chord_duration_export_warning(span: Span) -> Diagnostic {
     .with_spec_reference(musicxml_reference("chord"))
     .with_recovery_note(RecoveryNote::new(
         "The following note onset follows the semantic base chord duration.",
+    ))
+}
+
+fn conflicting_ending_warning(span: Span) -> Diagnostic {
+    Diagnostic::new(
+        Severity::Warning,
+        "abc.musicxml.ending.conflict",
+        "Another repeat ending starts in the same measure of this part; MusicXML has room for one",
+        span,
+    )
+    .with_spec_reference(musicxml_reference("ending"))
+    .with_recovery_note(RecoveryNote::new(
+        "The first ending of the measure was exported.",
     ))
 }
 
@@ -748,7 +767,7 @@ fn unsupported_note_type_warning(span: Span, duration: Fraction) -> Diagnostic {
     )
     .with_spec_reference(musicxml_reference("type"))
     .with_recovery_note(RecoveryNote::new(
-        "A valid MusicXML duration was exported with a conservative quarter-note type.",
+        "A valid MusicXML duration was exported with a conservative note type.",
     ))
 }
 

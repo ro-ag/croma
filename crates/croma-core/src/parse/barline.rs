@@ -172,6 +172,7 @@ impl<'line> MusicLineParser<'line> {
         self.bump_char();
         let span = self.span(start, self.index);
         self.push_token(MusicTokenKind::Barline, span);
+        self.diagnostics.push(bare_colon_repeat_end_warning(span));
         self.items.push(MusicItem::Barline(BarlineSyntax {
             span,
             kind: BarlineKind::RepeatEnd,
@@ -343,6 +344,19 @@ fn line_leading_colon_repeat_warning(span: Span) -> Diagnostic {
     .with_spec_reference(abc_barline_reference())
     .with_recovery_note(RecoveryNote::new(
         "A repeat start is spelled `|:`; the bare `:` was treated as one.",
+    ))
+}
+
+fn bare_colon_repeat_end_warning(span: Span) -> Diagnostic {
+    Diagnostic::new(
+        Severity::Warning,
+        "abc.music.barline.recovered_repeat",
+        "A `:` before a variant ending was recovered as a repeat end (write `:|`)",
+        span,
+    )
+    .with_spec_reference(abc_barline_reference())
+    .with_recovery_note(RecoveryNote::new(
+        "A repeat end is spelled `:|`; the bare `:` was treated as one.",
     ))
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::TimelineEventKind;
 use crate::model::{
     Accidental, AlignedSymbolKind, LyricControl, RestVisibility, SlurRole, TieRole, TimedEvent,
     TimedEventKind, TupletRole,
@@ -2578,7 +2579,7 @@ fn pre_barline_grace_after_complete_measure_stays_before_barline() {
 
 #[test]
 fn croma_after_grace_carrier_binds_previous_note_across_barline() {
-    let source = "X:1\nM:3/4\nL:1/8\nK:C\nB A/ G/ ^F3/2 D/ E2[I:croma-after-grace]{DE} | D4 :|\n";
+    let source = "X:1\nM:3/4\nL:1/8\nK:C\nB A/ G/ ^F3/2 D/ E2[I:cr ag]{DE} | D4 :|\n";
     let (tune, diagnostics) = tune_for(source);
 
     assert!(diagnostics.is_empty(), "diagnostics: {diagnostics:?}");

@@ -566,7 +566,7 @@ fn bare_grace_slur_before_barline_roundtrips() {
     let s2 = score_of(&abc);
 
     assert!(
-        abc.contains("A2([I:croma-after-grace]{Bc})"),
+        abc.contains("A2([I:cr ag]{Bc})"),
         "bare grace before barline missing from ABC: {abc:?}"
     );
     assert_eq!(grace_pitches(&s1), grace_pitches(&s2));
@@ -576,13 +576,13 @@ fn bare_grace_slur_before_barline_roundtrips() {
 
 #[test]
 fn after_grace_carrier_roundtrips_on_chords() {
-    let src = "X:1\nL:1/8\nK:C\n[CEG]8[I:croma-after-grace]{d} | D8 |\n";
+    let src = "X:1\nL:1/8\nK:C\n[CEG]8[I:cr ag]{d} | D8 |\n";
     let s1 = score_of(src);
     let abc = write_abc(&s1, AbcWriteOptions::default());
     let s2 = score_of(&abc);
 
     assert!(
-        abc.contains("[CEG]8[I:croma-after-grace]{d}"),
+        abc.contains("[CEG]8[I:cr ag]{d}"),
         "chord after-grace carrier missing from ABC: {abc:?}"
     );
     assert_eq!(
@@ -601,7 +601,7 @@ fn trailing_trill_grace_notes_roundtrip_after_principal_note() {
     let s2 = score_of(&abc);
 
     assert!(
-        abc.contains("!trill!e6[I:croma-after-grace]{de}"),
+        abc.contains("!trill!e6[I:cr ag]{de}"),
         "after-grace suffix missing from ABC: {abc:?}"
     );
     assert_eq!(

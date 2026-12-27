@@ -62,7 +62,6 @@ impl<'score> MusicXmlWriter<'score> {
         // to the FIRST grace note. Slurs written inside the braces bind to the
         // individual grace events that lowering paired from source order.
         let mut first_note = true;
-        let mut first_chord_member = true;
         for event in &group.events {
             match &event.kind {
                 GraceEventKind::Note(note) => {
@@ -84,7 +83,6 @@ impl<'score> MusicXmlWriter<'score> {
                         tuplet_numbers,
                     );
                     first_note = false;
-                    first_chord_member = false;
                 }
                 GraceEventKind::Rest(rest) => {
                     let attachments = grace_rest_attachments(group, event, first_note);
@@ -110,7 +108,6 @@ impl<'score> MusicXmlWriter<'score> {
                         EventEngrave::EMPTY,
                     );
                     first_note = false;
-                    first_chord_member = false;
                 }
                 GraceEventKind::Chord(notes) => {
                     let mut event_first_note = true;
@@ -124,7 +121,7 @@ impl<'score> MusicXmlWriter<'score> {
                             GraceNoteWrite {
                                 note,
                                 source: event.source_span,
-                                chord_member: !first_chord_member,
+                                chord_member: !event_first_note,
                                 slash: group.slash.is_some(),
                                 display_duration: grace_display_duration(
                                     group.note_count,
@@ -137,7 +134,6 @@ impl<'score> MusicXmlWriter<'score> {
                             tuplet_numbers,
                         );
                         first_note = false;
-                        first_chord_member = false;
                         event_first_note = false;
                     }
                 }

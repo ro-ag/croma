@@ -15,10 +15,13 @@ pub(crate) fn semantic_voice_from_timeline(
     staff_id: StaffId,
     field_state: &FieldState,
 ) -> Voice {
-    let expected_duration = field_state
-        .meter
-        .as_ref()
-        .and_then(|meter| meter_duration(&meter.value));
+    let mut meter_duration = match &voice.initial_meter {
+        Some(meter) => meter.duration,
+        None => field_state
+            .meter
+            .as_ref()
+            .and_then(|meter| meter_duration(&meter.value)),
+    };
     let mut events = Vec::new();
     let measures = voice
         .measures
@@ -29,6 +32,17 @@ pub(crate) fn semantic_voice_from_timeline(
                 number: measure.index.saturating_add(1),
             };
             events.extend(semantic_events_for_measure(measure, measure_id));
+            // A meter change at the start of a measure counts for that measure;
+            // one further in, only from the next measure on.
+            let mut expected_duration = meter_duration;
+            for event in &measure.events {
+                if let TimelineEventKind::MeterChange(meter) = &event.kind {
+                    meter_duration = meter.duration;
+                    if event.onset == Fraction::zero() {
+                        expected_duration = meter.duration;
+                    }
+                }
+            }
             semantic_measure_from_timeline(measure, measure_id, expected_duration)
         })
         .collect();

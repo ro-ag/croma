@@ -50,8 +50,14 @@ impl<'score> MusicXmlWriter<'score> {
             && tempo.beat_role == TempoBeatRole::PrintedMetronome
             && beat_unit.is_none()
         {
-            if let Some(raw) = &self.score.metadata.tempo {
-                self.write_direction_words(&raw.text, None, Some("1"), Some(1));
+            self.write_worded_tempo(tempo);
+            return;
+        }
+        if beat_unit.is_none() && tempo.text.is_none() {
+            // Nothing to print: a <direction> needs a <direction-type>, a <sound>
+            // stands in the measure on its own.
+            if let Some(beat) = tempo.beat {
+                self.write_sound_tempo(beat);
             }
             return;
         }
@@ -77,10 +83,47 @@ impl<'score> MusicXmlWriter<'score> {
             self.xml.end("direction-type");
         }
         if let Some(beat) = tempo.beat {
-            let sound_tempo = sound_tempo_qpm(beat);
-            self.xml
-                .empty("sound", &[("tempo", &format!("{sound_tempo:.2}"))]);
+            self.write_sound_tempo(beat);
         }
+        self.xml.end("direction");
+    }
+
+    fn write_sound_tempo(&mut self, beat: TempoBeat) {
+        let sound_tempo = sound_tempo_qpm(beat);
+        self.xml
+            .empty("sound", &[("tempo", &format!("{sound_tempo:.2}"))]);
+    }
+
+    /// A numeric tempo no MusicXML beat unit fits (`Q:1/4 3/8=40`), as words with
+    /// its playback speed: the field as written when it is the header's, else
+    /// text and beat.
+    fn write_worded_tempo(&mut self, tempo: &TempoModel) {
+        let Some(beat) = tempo.beat else {
+            return;
+        };
+        let metadata = &self.score.metadata;
+        let is_header = metadata
+            .tempo_model
+            .as_ref()
+            .is_some_and(|header| std::ptr::eq(header, tempo));
+        let words = match &metadata.tempo {
+            Some(raw) if is_header => raw.text.clone(),
+            _ => {
+                let beat = format!(
+                    "{}/{}={}",
+                    beat.beat_numerator, beat.beat_denominator, beat.bpm
+                );
+                match &tempo.text {
+                    Some(text) => format!("{text} {beat}"),
+                    None => beat,
+                }
+            }
+        };
+        self.xml.start("direction", &[("placement", "above")]);
+        self.xml.start("direction-type", &[]);
+        self.xml.text_element("words", &words);
+        self.xml.end("direction-type");
+        self.write_sound_tempo(beat);
         self.xml.end("direction");
     }
 

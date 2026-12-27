@@ -1,5 +1,5 @@
 use crate::diagnostic::Span;
-use crate::lower::{LoweringState, key_fifths, lowered_timed_note};
+use crate::lower::{LoweringState, PendingTie, key_fifths, lowered_timed_note};
 use crate::model::{Accidental, FLAT_ORDER, LoweredEventAtomKind, SHARP_ORDER};
 use crate::parse::field::{AccidentalSign, KeySignature};
 
@@ -129,6 +129,17 @@ pub(crate) fn accidental_from_field_sign(sign: AccidentalSign) -> Accidental {
     }
 }
 
+fn add_missing_accidentals(ledger: &mut Vec<MeasureAccidental>, carries: Vec<MeasureAccidental>) {
+    for carry in carries {
+        if !ledger
+            .iter()
+            .any(|entry| entry.step == carry.step && entry.octave == carry.octave)
+        {
+            ledger.push(carry);
+        }
+    }
+}
+
 impl LoweringState {
     pub(crate) fn effective_accidental(
         &mut self,
@@ -203,9 +214,28 @@ impl LoweringState {
     /// is lowered, BEFORE `finish_pending_tie_if_possible` runs — so the carry
     /// must already exist at the barline and a drop can only be retroactive.
     pub(crate) fn reset_measure_accidentals_at_barline(&mut self) {
-        let preserved: Vec<MeasureAccidental> = self
-            .pending_ties
-            .iter()
+        self.accidental_state = self.barline_tie_carries(&self.pending_ties);
+        if self.parked_layers.is_empty() {
+            return;
+        }
+        // Every `&` layer starts the next measure afresh as well. A tie parked
+        // for a layer this measure did not have has nothing left to reach.
+        let reached = self.layer;
+        self.switch_layer(0);
+        for layer in 1..self.parked_layers.len() {
+            let ties = std::mem::take(&mut self.parked_layers[layer].pending_ties);
+            if layer > reached {
+                self.parked_layers[layer].accidental_state.clear();
+                self.warn_unmatched_ties(&ties);
+            } else {
+                self.parked_layers[layer].accidental_state = self.barline_tie_carries(&ties);
+                self.parked_layers[layer].pending_ties = ties;
+            }
+        }
+    }
+
+    fn barline_tie_carries(&self, ties: &[PendingTie]) -> Vec<MeasureAccidental> {
+        ties.iter()
             .filter_map(|tie| {
                 lowered_timed_note(self.lowered.get(tie.event_index)).and_then(|timed| {
                     if let LoweredEventAtomKind::Note {
@@ -230,9 +260,7 @@ impl LoweringState {
                     }
                 })
             })
-            .collect();
-        self.accidental_state.clear();
-        self.accidental_state.extend(preserved);
+            .collect()
     }
 
     /// Preserve the effective pitch of a note that is about to start a pending
@@ -297,10 +325,20 @@ impl LoweringState {
     /// key-derived notes, so the resolved alter under the OLD key — effective
     /// accidental, else the old key policy's accidental, else an explicit
     /// natural — is materialized into the measure ledger before the swap.
+    ///
+    /// A pitch the ledger already holds is left alone: that entry says the same
+    /// thing, and a second one would hide accidentals written after it.
     pub(crate) fn preserve_tie_pitches_for_key_change(&mut self) {
-        let preserved: Vec<MeasureAccidental> = self
-            .pending_ties
-            .iter()
+        let carries = self.key_change_tie_carries(&self.pending_ties);
+        add_missing_accidentals(&mut self.accidental_state, carries);
+        for layer in 0..self.parked_layers.len() {
+            let carries = self.key_change_tie_carries(&self.parked_layers[layer].pending_ties);
+            add_missing_accidentals(&mut self.parked_layers[layer].accidental_state, carries);
+        }
+    }
+
+    fn key_change_tie_carries(&self, ties: &[PendingTie]) -> Vec<MeasureAccidental> {
+        ties.iter()
             .filter_map(|tie| {
                 lowered_timed_note(self.lowered.get(tie.event_index)).and_then(|timed| {
                     if let LoweredEventAtomKind::Note {
@@ -333,8 +371,7 @@ impl LoweringState {
                     }
                 })
             })
-            .collect();
-        self.accidental_state.extend(preserved);
+            .collect()
     }
 
     /// Undo the accidental carry that `reset_measure_accidentals_at_barline`

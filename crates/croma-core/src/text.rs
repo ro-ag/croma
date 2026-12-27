@@ -151,7 +151,12 @@ pub(crate) fn decode_escape_at(text: &str) -> Option<(char, usize)> {
 /// is literal, ABC 2.1 §8.2).
 pub(crate) fn decode_entity_at(text: &str) -> Option<(char, usize)> {
     let rest = text.strip_prefix('&')?;
-    let end = rest.find(';')?;
+    // Stop at the first character no entity contains: searching on for a `;`
+    // would rescan the rest of the text at every ampersand.
+    let end = rest.find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '#')?;
+    if !rest[end..].starts_with(';') {
+        return None;
+    }
     let name = rest.get(..end)?;
     let consumed = end + 2;
     if let Some(number) = name.strip_prefix('#') {
@@ -220,7 +225,8 @@ pub(crate) fn decode_text_string(text: &str) -> String {
 /// Encode `text` for an ABC text string so that [`decode_text_string`] gives it
 /// back unchanged: `\` → `\\`, `%` → `\%` (it would start a comment), `&` → `\&`
 /// when a letter or `#` follows (it could start an entity). Inside a quoted
-/// string (`quoted`), `"` → `&quot;`, the spelling §8.2 gives for a quote.
+/// string (`quoted`), `"` → `&quot;`, the spelling §8.2 gives for a quote. A line
+/// break becomes a numeric entity, so the text stays on its one line.
 pub(crate) fn encode_text_string(text: &str, quoted: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -235,6 +241,9 @@ pub(crate) fn encode_text_string(text: &str, quoted: bool) -> String {
                 out.push_str("\\&")
             }
             '"' if quoted => out.push_str("&quot;"),
+            // An ABC field or quoted string ends with its line.
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
             _ => out.push(ch),
         }
     }

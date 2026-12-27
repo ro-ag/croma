@@ -9,7 +9,7 @@ use crate::model::{
 
 use super::{
     BarlineLocation, EndingType, MeasureSequence, MusicXmlWriter, SequenceEvent,
-    attributes::initial_key_for_part, barline::EndingDisplay,
+    attributes::initial_key_for_part, barline::EndingDisplay, conflicting_ending_warning,
 };
 
 impl<'score> MusicXmlWriter<'score> {
@@ -167,8 +167,10 @@ impl<'score> MusicXmlWriter<'score> {
                     .text_element("midi-unpitched", &unpitched.to_string());
             }
             if let Some(volume) = midi.volume_cc {
-                self.xml
-                    .text_element("volume", &format!("{:.2}", f64::from(volume) / 1.27));
+                self.xml.text_element(
+                    "volume",
+                    &format!("{:.2}", f64::from(volume.min(127)) / 1.27),
+                );
             }
             if let Some(pan) = midi.pan_cc {
                 self.xml.text_element("pan", &musicxml_pan_from_cc(pan));
@@ -184,6 +186,7 @@ impl<'score> MusicXmlWriter<'score> {
             .or_else(|| self.score.metadata.key.clone());
         self.active_meter = self.score.metadata.meter.clone();
         self.slur_numbers = Default::default();
+        self.tie_numbers = Default::default();
         self.lyric_hyphen_open.clear();
         self.xml.start("part", &[("id", id.as_str())]);
         let mut pending_left_repeat = false;
@@ -201,7 +204,20 @@ impl<'score> MusicXmlWriter<'score> {
             }
 
             let left_barlines = unique_barlines(&measure_refs, true);
-            let endings = unique_endings(&measure_refs);
+            // A <barline> holds one <ending>. Voices that share the part mostly
+            // agree on it; where they do not, the first one's is written.
+            let mut endings = unique_endings(&measure_refs);
+            if endings.len() > 1 {
+                if let Some(span) = measure_refs
+                    .iter()
+                    .flat_map(|measure| &measure.repeat_endings)
+                    .find(|ending| ending_display(ending) == endings[1])
+                    .map(|ending| ending.span)
+                {
+                    self.diagnostics.push(conflicting_ending_warning(span));
+                }
+                endings.truncate(1);
+            }
             // A left forward-repeat is either deferred from a previous
             // RepeatBoth / trailing `|:` (`pending_left_repeat`) or a leading
             // `|:` in this measure (`unique_barlines(left)` only ever yields
@@ -339,7 +355,8 @@ impl<'score> MusicXmlWriter<'score> {
                 .push(close.ending.clone());
         }
         let mut first = true;
-        for (kind, endings) in grouped {
+        for (kind, mut endings) in grouped {
+            endings.truncate(1);
             self.write_ending_barline(
                 location,
                 &endings,
@@ -472,7 +489,7 @@ fn musicxml_pan_from_cc(pan: u8) -> String {
     if pan == 64 {
         "0.00".to_owned()
     } else {
-        format!("{:.2}", f64::from(pan) / 127.0 * 180.0 - 90.0)
+        format!("{:.2}", f64::from(pan.min(127)) / 127.0 * 180.0 - 90.0)
     }
 }
 
@@ -685,10 +702,17 @@ fn measure_sequences<'score>(
                     .position(|id| id.value == voice.id.value)
             })
             .unwrap_or(0);
+        // The clef in force where the measure's notes begin.
         let clef_text = voice
-            .initial_properties
-            .clef
-            .as_ref()
+            .events
+            .iter()
+            .take_while(|event| (event.measure.index, event.onset.numerator) <= (id.index, 0))
+            .filter_map(|event| match &event.kind {
+                TimedEventKind::ClefChange(clef) => Some(&clef.clef),
+                _ => None,
+            })
+            .last()
+            .or(voice.initial_properties.clef.as_ref())
             .map(|clef| clef.text.clone());
         let has_overlays = voice
             .measures
@@ -891,7 +915,15 @@ fn unique_barlines(measures: &[&Measure], left: bool) -> Vec<MeasureBarline> {
         .map(|(_, barline)| *barline)
         .collect::<Vec<_>>();
     barlines.sort_by_key(|barline| (barline.span.start, barline.span.end, barline.kind as u8));
-    barlines.dedup_by_key(|barline| (barline.kind, barline.span));
+    // Voices that share the part each write their own copy of the bar line.
+    let mut seen = Vec::new();
+    barlines.retain(|barline| {
+        let new = !seen.contains(&barline.kind);
+        if new {
+            seen.push(barline.kind);
+        }
+        new
+    });
     barlines
 }
 
@@ -935,7 +967,8 @@ fn ending_stop_schedule(part: &Part, measure_ids: &[MeasureId]) -> Vec<Option<Ve
         {
             stops[position - 1] = open.take();
         }
-        let starts = unique_endings(&measure_refs);
+        let mut starts = unique_endings(&measure_refs);
+        starts.truncate(1);
         if !starts.is_empty() {
             if let Some(open_endings) = open.take()
                 && position > 0
@@ -1004,6 +1037,9 @@ fn stops_repeat_ending_barline(kind: BarlineKind) -> bool {
     )
 }
 
+/// The most passes a range is written out to; no score repeats this often.
+const MAX_ENDING_RANGE: u32 = 99;
+
 /// Render one volta bracket for MusicXML. Numeric ABC endings use their pass
 /// list as the required MusicXML `number` attribute. Text labels from the
 /// `["label"` extension need a numeric XML number for readers such as music21,
@@ -1024,28 +1060,55 @@ fn ending_display_from_parts(parts: &[RepeatEndingPartModel]) -> EndingDisplay {
         };
     }
 
-    let number = parts
+    // The `number` attribute lists every pass; a range as written is its text.
+    let has_range = parts
         .iter()
-        .map(|part| match part {
-            crate::model::RepeatEndingPartModel::Single(number) => number.to_string(),
-            crate::model::RepeatEndingPartModel::Range { start, end } => {
-                format!("{start}-{end}")
-            }
-            crate::model::RepeatEndingPartModel::Text(_) => unreachable!(),
+        .any(|part| matches!(part, RepeatEndingPartModel::Range { .. }));
+    let written = parts
+        .iter()
+        .filter_map(|part| match part {
+            RepeatEndingPartModel::Single(number) => Some(number.to_string()),
+            RepeatEndingPartModel::Range { start, end } => Some(format!("{start}-{end}")),
+            RepeatEndingPartModel::Text(_) => None,
         })
         .collect::<Vec<_>>()
         .join(",");
-    EndingDisplay { number, text: None }
+    if !has_range {
+        return EndingDisplay {
+            number: written,
+            text: None,
+        };
+    }
+    let number = parts
+        .iter()
+        .filter_map(|part| match part {
+            RepeatEndingPartModel::Single(number) => Some(*number..=*number),
+            RepeatEndingPartModel::Range { start, end } => {
+                Some(*start..=(*end).min(start.saturating_add(MAX_ENDING_RANGE)))
+            }
+            RepeatEndingPartModel::Text(_) => None,
+        })
+        .flatten()
+        .map(|number| number.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    EndingDisplay {
+        number,
+        text: Some(written),
+    }
 }
 
 fn unique_endings(measures: &[&Measure]) -> Vec<EndingDisplay> {
-    let mut endings = measures
+    let mut endings = Vec::new();
+    for ending in measures
         .iter()
         .flat_map(|measure| &measure.repeat_endings)
         .map(ending_display)
-        .collect::<Vec<_>>();
-    endings.sort();
-    endings.dedup();
+    {
+        if !endings.contains(&ending) {
+            endings.push(ending);
+        }
+    }
     endings
 }
 

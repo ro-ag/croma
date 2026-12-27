@@ -1097,6 +1097,18 @@ impl Fraction {
         self.checked_add(other).unwrap_or(Self::MAX)
     }
 
+    /// `self - other`, never below zero; [`Fraction::MAX`] when the difference
+    /// does not fit.
+    pub(crate) fn saturating_sub(self, other: Self) -> Self {
+        let left = u128::from(self.numerator) * u128::from(other.denominator);
+        let right = u128::from(other.numerator) * u128::from(self.denominator);
+        Self::reduced_wide(
+            left.saturating_sub(right),
+            u128::from(self.denominator) * u128::from(other.denominator),
+        )
+        .unwrap_or(Self::MAX)
+    }
+
     fn reduced_wide(numerator: u128, denominator: u128) -> Option<Self> {
         let denominator = denominator.max(1);
         let divisor = gcd_u128(numerator, denominator);
@@ -1107,13 +1119,19 @@ impl Fraction {
     }
 
     /// This value with `dots` augmentation dots, each adding half the previous
-    /// increment.
+    /// increment. Dots too small to represent any more are left out.
     pub(crate) fn dotted(self, dots: usize) -> Self {
         let mut duration = self;
         let mut dot = self;
         for _ in 0..dots {
-            dot = Self::new(dot.numerator, dot.denominator.saturating_mul(2));
-            duration = duration.saturating_add(dot);
+            let Some(denominator) = dot.denominator.checked_mul(2) else {
+                break;
+            };
+            dot = Self::new(dot.numerator, denominator);
+            let Some(sum) = duration.checked_add(dot) else {
+                break;
+            };
+            duration = sum;
         }
         duration
     }
@@ -1196,7 +1214,7 @@ pub(crate) fn ratio_to_u32(numerator: u64, denominator: u64) -> Option<(u32, u32
         .then_some((numerator as u32, denominator as u32))
 }
 
-fn gcd_u128(mut left: u128, mut right: u128) -> u128 {
+pub(crate) fn gcd_u128(mut left: u128, mut right: u128) -> u128 {
     while right != 0 {
         let remainder = left % right;
         left = right;

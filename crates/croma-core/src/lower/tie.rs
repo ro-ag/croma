@@ -3,7 +3,9 @@ use crate::lower::{
     LoweredEvent, LoweringState, PendingTie, abc_slur_reference, is_note_atom, lowered_timed_note,
     note_signature,
 };
-use crate::model::{EventAttachments, LoweredEventAtom, TieAttachment, TieRole};
+use crate::model::{
+    Accidental, EventAttachments, LoweredEventAtom, LoweredEventAtomKind, TieAttachment, TieRole,
+};
 use crate::syntax::TieSyntax;
 
 impl LoweringState {
@@ -68,6 +70,13 @@ impl LoweringState {
         self.diagnostics.push(unmatched_tie_warning(span));
     }
 
+    pub(crate) fn warn_unmatched_ties(&mut self, ties: &[PendingTie]) {
+        self.diagnostics.extend(
+            ties.iter()
+                .map(|tie| unmatched_tie_warning(tie.marker.span)),
+        );
+    }
+
     pub(crate) fn finish_pending_tie_at_boundary(&mut self, _span: Span) {
         for tie in std::mem::take(&mut self.pending_ties) {
             self.drop_unmatched_tie(tie.signature, tie.marker.span);
@@ -98,32 +107,33 @@ impl LoweringState {
         }
 
         // Signatures of the notes in the next group, paired with their index.
-        let next_notes: Vec<(usize, (char, i8))> = group
+        let next_notes = group
             .iter()
             .copied()
             .filter_map(|index| {
                 lowered_timed_note(self.lowered.get(index))
-                    .and_then(|timed| note_signature(timed.event.kind))
-                    .map(|signature| (index, signature))
+                    .and_then(|timed| sounding_pitch(timed.event.kind))
+                    .map(|pitch| (index, pitch))
             })
-            .collect();
+            .collect::<Vec<_>>();
 
         let mut used_next: Vec<usize> = Vec::new();
         for tie in std::mem::take(&mut self.pending_ties) {
-            // Re-derive the start signature defensively (must still be a note).
-            let start_signature = lowered_timed_note(self.lowered.get(tie.event_index))
-                .and_then(|timed| note_signature(timed.event.kind));
-            let Some(start_signature) = start_signature else {
+            // Re-derive the start pitch defensively (must still be a note).
+            let start_pitch = lowered_timed_note(self.lowered.get(tie.event_index))
+                .and_then(|timed| sounding_pitch(timed.event.kind));
+            let Some(start_pitch) = start_pitch else {
                 self.drop_unmatched_tie(tie.signature, tie.marker.span);
                 continue;
             };
+            let start_signature = start_pitch.0;
             debug_assert_eq!(start_signature, tie.signature);
 
+            // A tie joins two notes of the same pitch (ABC 2.1 §4.11): `^C- =C`
+            // is two different notes and connects nothing.
             let matched = next_notes
                 .iter()
-                .find(|(index, signature)| {
-                    *signature == start_signature && !used_next.contains(index)
-                })
+                .find(|(index, pitch)| *pitch == start_pitch && !used_next.contains(index))
                 .map(|(index, _)| *index);
 
             match matched {
@@ -156,6 +166,22 @@ impl LoweringState {
             });
         }
     }
+}
+
+/// The pitch signature with the alteration in force on the note.
+fn sounding_pitch(kind: LoweredEventAtomKind) -> Option<((char, i8), i8)> {
+    let signature = note_signature(kind)?;
+    let LoweredEventAtomKind::Note {
+        effective_accidental,
+        ..
+    } = kind
+    else {
+        return None;
+    };
+    Some((
+        signature,
+        effective_accidental.map(Accidental::alter).unwrap_or(0),
+    ))
 }
 
 fn unmatched_tie_warning(span: Span) -> Diagnostic {

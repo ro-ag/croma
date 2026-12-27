@@ -745,15 +745,14 @@ fn foreign_single_voice_multi_instrument_map_round_trips() {
     let score = read_musicxml(xml).value;
     let abc = write_abc(&score, AbcWriteOptions::default());
     assert!(
-        abc.contains("%%croma-musicxml-instrument id=\"P1-I1\" name=\"Snare Drum\"")
+        abc.contains("%%cr in id=\"P1-I1\" name=\"Snare Drum\"")
             && abc.contains("midi-unpitched=39")
-            && abc.contains("%%croma-musicxml-instrument id=\"P1-I2\" name=\"Wood Block\"")
+            && abc.contains("%%cr in id=\"P1-I2\" name=\"Wood Block\"")
             && abc.contains("midi-unpitched=76"),
         "MusicXML part-list instruments must survive into the ABC carrier; got:\n{abc}"
     );
     assert!(
-        abc.contains("[I:croma-note-instrument id=\"P1-I1\"]")
-            && abc.contains("[I:croma-note-instrument id=\"P1-I2\"]"),
+        abc.contains("[I:cr ni id=\"P1-I1\"]") && abc.contains("[I:cr ni id=\"P1-I2\"]"),
         "per-note MusicXML instrument refs must survive into the ABC carrier; got:\n{abc}"
     );
 
@@ -815,7 +814,7 @@ fn foreign_empty_instrument_name_does_not_gain_gm_fallback() {
     let score = read_musicxml(xml).value;
     let abc = write_abc(&score, AbcWriteOptions::default());
     assert!(
-        abc.contains("%%croma-musicxml-instrument id=\"P1-I1\" name=\"\""),
+        abc.contains("%%cr in id=\"P1-I1\" name=\"\""),
         "an explicit empty MusicXML instrument name must survive into ABC as name=\"\"; got:\n{abc}"
     );
 
@@ -1579,7 +1578,7 @@ fn foreign_extended_articulations_survive_abc_projection() {
 fn foreign_cross_voice_slur_round_trips_through_xvoice_carrier() {
     // A slur whose start is in voice 1 and stop is in voice 2 (across a
     // `<backup>`) cannot be spelled with ABC `(`/`)`, which pair within one
-    // `V:` stream. croma carries each end on `[I:croma-xvoice-slur]` so the
+    // `V:` stream. croma carries each end on `[I:cr xs]` so the
     // cross-voice `<slur>` survives MusicXML -> ABC -> MusicXML. (pdmx_0998.)
     let xml = r#"<?xml version="1.0"?>
 <score-partwise version="3.1">
@@ -1620,11 +1619,11 @@ fn foreign_cross_voice_slur_round_trips_through_xvoice_carrier() {
     // Reader reads the cross-voice slur into the model (both ends).
     let score = read_musicxml(xml).value;
 
-    // ABC projection carries each end as `[I:croma-xvoice-slur]` instead of a
+    // ABC projection carries each end as `[I:cr xs]` instead of a
     // `(`/`)` that would mis-pair within a single voice.
     let abc = write_abc(&score, AbcWriteOptions::default());
     assert_eq!(
-        abc.matches("[I:croma-xvoice-slur").count(),
+        abc.matches("[I:cr xs").count(),
         2,
         "both cross-voice slur ends must ride a carrier:\n{abc}"
     );
@@ -2143,7 +2142,7 @@ fn foreign_tuplet_display_survives_abc_projection() {
     );
 
     let expected = [
-        "<tuplet type=\"start\" bracket=\"yes\">",
+        "<tuplet type=\"start\" number=\"1\" bracket=\"yes\">",
         "<tuplet-actual>",
         "<tuplet-number>2</tuplet-number>",
         "<tuplet-type>quarter</tuplet-type>",
@@ -6020,7 +6019,7 @@ mod abc_completion {
         assert_eq!(tempo.beat_role, TempoBeatRole::PlaybackSoundOnly);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("[I:croma-sound-tempo bpm=132 beat-n=1 beat-d=4 text=\"Fast\"]"),
+            abc.contains("[I:cr st bpm=132 beat-n=1 beat-d=4 text=\"Fast\"]"),
             "foreign playback-only <sound tempo> must use the croma carrier, not numeric Q:; got:\n{abc}"
         );
         let roundtrip =
@@ -6057,7 +6056,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("[I:croma-sound-tempo bpm=120 beat-n=1 beat-d=4 text=\"rall\"]"),
+            abc.contains("[I:cr st bpm=120 beat-n=1 beat-d=4 text=\"rall\"]"),
             "mixed direction must keep playback tempo carrier:\n{abc}"
         );
         assert!(
@@ -6284,7 +6283,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("croma-lyric-duplicate verse=1 text=\"John\""),
+            abc.contains("cr ld verse=1 text=\"John\""),
             "ABC projection needs a croma carrier because w: cannot spell duplicate same-verse lyrics:\n{abc}"
         );
         let roundtrip =
@@ -6588,7 +6587,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("[I:croma-clef-cursor "),
+            abc.contains("[I:cr cc "),
             "ABC projection needs a private carrier for a post-backup MusicXML clef cursor:\n{abc}"
         );
 
@@ -6707,7 +6706,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("[I:croma-musicxml-sequence-backup "),
+            abc.contains("[I:cr sb "),
             "ABC projection needs a private carrier for over-backup before a voice sequence:\n{abc}"
         );
 
@@ -6948,7 +6947,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("[I:croma-barline-style style=dashed]"),
+            abc.contains("[I:cr bs style=dashed]"),
             "ABC projection needs a croma carrier for a MusicXML dashed barline:\n{abc}"
         );
 
@@ -6963,7 +6962,7 @@ mod abc_completion {
 
     #[test]
     fn dashed_barline_carrier_does_not_replace_repeat_end() {
-        let abc = "X:1\nM:4/4\nL:1/8\nK:C\nC8 [I:croma-barline-style style=dashed]:|\n";
+        let abc = "X:1\nM:4/4\nL:1/8\nK:C\nC8 [I:cr bs style=dashed]:|\n";
         let roundtrip = export_musicxml(abc).expect("dashed repeat-end ABC should export");
         let first_measure = measure_block(&roundtrip.musicxml, "1");
         assert!(
@@ -7200,7 +7199,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("M:C|") && abc.contains("croma-initial-meter display=\"2/2\""),
+            abc.contains("M:C|") && abc.contains("cr im display=\"2/2\""),
             "ABC projection must preserve P2's numeric 2/2 initial meter separately from P1's cut-time header:\n{abc}"
         );
 
@@ -7293,7 +7292,7 @@ mod abc_completion {
         assert_eq!(tempo.beat_role, TempoBeatRole::PlaybackSoundOnly);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("[I:croma-sound-tempo bpm=120 beat-n=1 beat-d=4 text=\"rall\"]"),
+            abc.contains("[I:cr st bpm=120 beat-n=1 beat-d=4 text=\"rall\"]"),
             "foreign <sound tempo=\"120\"> is source tempo, not croma's old text-only fallback; got:\n{abc}"
         );
     }
@@ -7432,7 +7431,7 @@ mod abc_completion {
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
             abc.contains(
-                "[I:croma-tempo role=printed text-hex=4e6f7465733a20416972202d205b426173735d20627261636b6574 bpm=84 beat-n=1 beat-d=4]"
+                "[I:cr tp role=printed text-hex=4e6f7465733a20416972202d205b426173735d20627261636b6574 bpm=84 beat-n=1 beat-d=4]"
             ),
             "ABC projection must carry the bracketed tempo text and beat through a safe carrier:\n{abc}"
         );
@@ -7475,7 +7474,7 @@ mod abc_completion {
         );
         assert!(
             abc.contains(
-                "[I:croma-tempo role=printed text-hex=353025207377696e67 bpm=100 beat-n=1 beat-d=4]"
+                "[I:cr tp role=printed text-hex=353025207377696e67 bpm=100 beat-n=1 beat-d=4]"
             ),
             "header tempo text containing '%' must use a safe carrier:\n{abc}"
         );
@@ -7518,7 +7517,7 @@ mod abc_completion {
             "mid-tune tempo text containing '%' must not be emitted through raw inline Q: syntax:\n{abc}"
         );
         assert!(
-            abc.contains("[I:croma-tempo role=printed text-hex=353025207377696e67]"),
+            abc.contains("[I:cr tp role=printed text-hex=353025207377696e67]"),
             "mid-tune tempo text containing '%' must use a safe carrier:\n{abc}"
         );
         let roundtrip =
@@ -7549,7 +7548,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("[I:croma-sound-tempo bpm=96 beat-n=1 beat-d=4]"),
+            abc.contains("[I:cr st bpm=96 beat-n=1 beat-d=4]"),
             "a bare foreign <sound tempo> must not be dropped or printed as Q:; got:\n{abc}"
         );
     }
@@ -7577,9 +7576,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains(
-                "[I:croma-sound-tempo bpm=72 beat-n=1 beat-d=4 text-hex=50757368205b7269742e5d]"
-            ),
+            abc.contains("[I:cr st bpm=72 beat-n=1 beat-d=4 text-hex=50757368205b7269742e5d]"),
             "playback-only tempo text containing ']' must use a safe carrier:\n{abc}"
         );
         let roundtrip = export_musicxml(&abc).expect("bracketed sound-tempo carrier should export");
@@ -7613,7 +7610,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("[I:croma-measure-number n=0]"),
+            abc.contains("[I:cr mn n=0]"),
             "MusicXML measure number 0 needs a private ABC carrier:\n{abc}"
         );
 
@@ -7650,7 +7647,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("| [I:croma-measure-number n=1]"),
+            abc.contains("| [I:cr mn n=1]"),
             "restarted source measure numbers need a carrier on the later measure:\n{abc}"
         );
         assert_eq!(
@@ -7701,8 +7698,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("[I:croma-measure-number n=X1]")
-                && abc.contains("[I:croma-measure-number n=X2]"),
+            abc.contains("[I:cr mn n=X1]") && abc.contains("[I:cr mn n=X2]"),
             "nonnumeric source measure numbers need private ABC carriers:\n{abc}"
         );
 
@@ -7747,7 +7743,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("|: [I:croma-measure-number n=1]"),
+            abc.contains("|: [I:cr mn n=1]"),
             "the next measure's label carrier must follow its leading repeat:\n{abc}"
         );
 
@@ -7789,7 +7785,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("[I:croma-initial-key fifths=0]"),
+            abc.contains("[I:cr ik fifths=0]"),
             "part-local initial key needs a private ABC carrier:\n{abc}"
         );
 
@@ -7840,7 +7836,7 @@ mod abc_completion {
         let score = completed_from_xml(xml);
         let abc = write_abc(&score, AbcWriteOptions::default());
         assert!(
-            abc.contains("[I:croma-initial-key fifths=0]") && abc.contains("[K:F]"),
+            abc.contains("[I:cr ik fifths=0]") && abc.contains("[K:F]"),
             "part-local initial key and later key change must both survive in ABC:\n{abc}"
         );
 
@@ -8243,7 +8239,7 @@ mod abc_completion {
             "ABC projection must not emit parser-invalid wide tuplets:\n{projected}"
         );
         assert!(
-            projected.contains("[I:croma-musicxml-tuplet "),
+            projected.contains("[I:cr tu "),
             "wide MusicXML tuplets need a private carrier:\n{projected}"
         );
 
@@ -8264,7 +8260,7 @@ mod abc_completion {
                     .contains("<normal-notes>2</normal-notes>")
                 && roundtrip
                     .musicxml
-                    .contains("<tuplet type=\"start\" bracket=\"no\"/>")
+                    .contains("<tuplet type=\"start\" number=\"1\" bracket=\"no\"/>")
                 && roundtrip
                     .musicxml
                     .contains("<tuplet type=\"stop\" number=\"1\"/>"),
@@ -8319,7 +8315,7 @@ mod abc_completion {
             "ABC projection must not emit parser-invalid wide tuplets:\n{projected}"
         );
         assert!(
-            projected.contains("[I:croma-musicxml-tuplet "),
+            projected.contains("[I:cr tu "),
             "wide MusicXML tuplets need a private carrier:\n{projected}"
         );
 
@@ -8340,7 +8336,7 @@ mod abc_completion {
                     .contains("<normal-notes>2</normal-notes>")
                 && roundtrip
                     .musicxml
-                    .contains("<tuplet type=\"start\" bracket=\"no\"/>")
+                    .contains("<tuplet type=\"start\" number=\"1\" bracket=\"no\"/>")
                 && roundtrip
                     .musicxml
                     .contains("<tuplet type=\"stop\" number=\"1\"/>"),
@@ -8821,7 +8817,8 @@ mod abc_completion {
         let reparsed = lower(&projected);
         assert_eq!(
             mid_tune_explicit(&reparsed),
-            mid_tune_explicit(&reference),
+            // MusicXML names every accidental of such a key, the B flat included.
+            vec![vec![('B', -1), ('E', 0)]],
             "mid-tune explicit key accidentals must survive; abc {projected:?}"
         );
     }

@@ -111,6 +111,14 @@ pub(crate) struct LoweringState {
     pub(crate) current_key: Option<KeySignature>,
     pub(crate) accidental_state: Vec<MeasureAccidental>,
     pub(crate) pending_ties: Vec<PendingTie>,
+    /// Which `&` layer of the current measure is being lowered; 0 is the main
+    /// voice.
+    pub(crate) layer: usize,
+    /// The measure-local state of the layers not being lowered right now, by
+    /// layer. `&` goes back to the start of the measure (ABC 2.1 §7.4), so a tie
+    /// or accidental left by one layer must not reach the next one; a tie waits
+    /// here for the same layer of the next measure.
+    pub(crate) parked_layers: Vec<ParkedLayer>,
     pub(crate) next_tie_id: u32,
     pub(crate) pending_slur_starts: Vec<OpenSlur>,
     pub(crate) open_slurs: Vec<OpenSlur>,
@@ -220,6 +228,12 @@ pub(crate) struct PendingTie {
     pub(crate) marker: TieSyntax,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ParkedLayer {
+    pub(crate) pending_ties: Vec<PendingTie>,
+    pub(crate) accidental_state: Vec<MeasureAccidental>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OpenSlur {
     pub(crate) pair_id: u32,
@@ -269,6 +283,8 @@ impl LoweringState {
             current_key: key.cloned(),
             accidental_state: Vec::new(),
             pending_ties: Vec::new(),
+            layer: 0,
+            parked_layers: Vec::new(),
             next_tie_id: 1,
             pending_slur_starts: Vec::new(),
             open_slurs: Vec::new(),
@@ -351,6 +367,36 @@ impl LoweringState {
             .append(&mut self.pending_musicxml_tuplets);
         self.drain_pending_xvoice_slurs(&mut attachments);
         attachments
+    }
+
+    /// A `y` with a chord symbol, annotation or decoration in front of it. Only
+    /// those bind to it; grace groups and carriers wait for the next note.
+    pub(crate) fn push_attached_spacer(
+        &mut self,
+        span: Span,
+        line_index: usize,
+        source_order: u32,
+    ) {
+        let attachments = EventAttachments {
+            chord_symbols: self.pending_chord_symbols.drain(..).collect(),
+            annotations: self
+                .pending_annotations
+                .drain(..)
+                .map(|text| annotation_attachment_model(&text))
+                .collect(),
+            decorations: self.pending_decorations.drain(..).collect(),
+            ..EventAttachments::default()
+        };
+        self.lowered.push(LoweredEvent::Timed(LoweredTimedEvent {
+            event: LoweredEventAtom {
+                kind: LoweredEventAtomKind::Spacer { span },
+                duration: Fraction::zero(),
+            },
+            line_index,
+            source_order,
+            alignable: false,
+            attachments,
+        }));
     }
 
     pub(crate) fn has_pending_spacer_prefix_attachments(&self) -> bool {
@@ -629,6 +675,12 @@ impl LoweringState {
                     decorations.append(&mut attachments.decorations);
                     attachments.decorations = decorations;
                 }
+                attachments.instrument = attachments
+                    .instrument
+                    .or_else(|| self.pending_musicxml_instrument.take());
+                attachments.musicxml_sequence_backup = attachments
+                    .musicxml_sequence_backup
+                    .or_else(|| self.pending_musicxml_sequence_backup.take());
                 // Wide MusicXML tuplets ABC cannot spell ride in on private
                 // `[I:croma-musicxml-tuplet ...]` carriers flushed ahead of this
                 // chord. Like the note/rest path (`take_timed_attachments`), drain
@@ -876,11 +928,9 @@ impl LoweringState {
                 let open = if self
                     .open_slurs
                     .last()
-                    .is_some_and(|open| open.marker.dotted != slur.dotted)
-                    && let Some(position) = self
-                        .open_slurs
-                        .iter()
-                        .rposition(|open| open.marker.dotted == slur.dotted)
+                    .is_some_and(|open| slur.dotted && !open.marker.dotted)
+                    && let Some(position) =
+                        self.open_slurs.iter().rposition(|open| open.marker.dotted)
                 {
                     self.diagnostics.push(crossing_slur_warning(slur.span));
                     Some(self.open_slurs.remove(position))
@@ -906,11 +956,11 @@ impl LoweringState {
                         self.diagnostics.push(unmatched_slur_warning(slur.span));
                         return;
                     }
-                    if let Some(event_index) = self.last_note_event_index() {
+                    if let Some(event_index) = self.slur_stop_event_index(open.pair_id) {
                         // A voice-level `)` closing on a chord binds to the chord
                         // as a whole, which maps to its head note (ABC 2.1 §4.11;
                         // matches the slur start and foreign MusicXML / abc2xml).
-                        // `last_note_event_index` returns the trailing chord
+                        // `slur_stop_event_index` returns the trailing chord
                         // member, so resolve it back to the head.
                         let event_index = self.chord_head_event_index(event_index);
                         self.attach_slur(event_index, open.pair_id, SlurRole::Stop, slur);
@@ -943,6 +993,31 @@ impl LoweringState {
         // No note from before the bar can serve as the left operand of a
         // broken-rhythm sign that appears after it (ABC 2.1 §4.4).
         self.broken_left_available = false;
+    }
+
+    /// A `&`: close what belongs to the layer before it and go back to the start
+    /// of the measure for the next one.
+    pub(crate) fn start_overlay_layer(&mut self) {
+        self.attach_pending_grace_groups_to_previous_note();
+        self.finish_pending_broken_at_boundary();
+        self.finish_open_tuplets_at_boundary();
+        self.switch_layer(self.layer + 1);
+    }
+
+    /// Park the current layer's measure-local state and take up `layer`'s.
+    pub(crate) fn switch_layer(&mut self, layer: usize) {
+        let needed = self.layer.max(layer) + 1;
+        if self.parked_layers.len() < needed {
+            self.parked_layers.resize_with(needed, ParkedLayer::default);
+        }
+        self.parked_layers[self.layer] = ParkedLayer {
+            pending_ties: std::mem::take(&mut self.pending_ties),
+            accidental_state: std::mem::take(&mut self.accidental_state),
+        };
+        let resumed = std::mem::take(&mut self.parked_layers[layer]);
+        self.pending_ties = resumed.pending_ties;
+        self.accidental_state = resumed.accidental_state;
+        self.layer = layer;
     }
 
     pub(crate) fn attach_pending_grace_groups_to_previous_note(&mut self) -> bool {
@@ -1188,12 +1263,35 @@ impl LoweringState {
         attachments
     }
 
-    pub(crate) fn last_note_event_index(&self) -> Option<usize> {
-        self.lowered
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, event)| lowered_timed_note(Some(event)).map(|_| index))
+    /// The event a `)` closes the slur `pair_id` on: the last note, or, when the
+    /// slur has only rests under it (`(z z)`), the last rest. A slur may start on
+    /// a rest, so stopping on an earlier note would put its end before its start.
+    fn slur_stop_event_index(&self, pair_id: u32) -> Option<usize> {
+        let starts_here = |event: &LoweredEvent| match event {
+            LoweredEvent::Timed(timed) => timed
+                .attachments
+                .slurs
+                .iter()
+                .any(|slur| slur.pair_id == pair_id && slur.role == SlurRole::Start),
+            _ => false,
+        };
+        let mut last_rest = None;
+        for (index, event) in self.lowered.iter().enumerate().rev() {
+            if lowered_timed_note(Some(event)).is_some() {
+                return Some(index);
+            }
+            if matches!(
+                event,
+                LoweredEvent::Timed(timed)
+                    if matches!(timed.event.kind, LoweredEventAtomKind::Rest { .. })
+            ) {
+                last_rest = last_rest.or(Some(index));
+                if starts_here(event) {
+                    return last_rest;
+                }
+            }
+        }
+        None
     }
 
     /// Resolve a note event index to its chord head. If the event at `index` is
@@ -1334,11 +1432,8 @@ impl LoweringState {
         let open = if self
             .open_slurs
             .last()
-            .is_some_and(|open| open.marker.dotted != marker.dotted)
-            && let Some(position) = self
-                .open_slurs
-                .iter()
-                .rposition(|open| open.marker.dotted == marker.dotted)
+            .is_some_and(|open| marker.dotted && !open.marker.dotted)
+            && let Some(position) = self.open_slurs.iter().rposition(|open| open.marker.dotted)
         {
             self.diagnostics.push(crossing_slur_warning(marker.span));
             Some(self.open_slurs.remove(position))
@@ -1365,6 +1460,9 @@ impl LoweringState {
     pub(crate) fn finish_open_constructs(&mut self) {
         self.finish_pending_broken_at_boundary();
         self.finish_pending_tie_at_boundary(self.source_span);
+        for layer in std::mem::take(&mut self.parked_layers) {
+            self.warn_unmatched_ties(&layer.pending_ties);
+        }
         self.finish_open_tuplets_at_boundary();
         for slur in std::mem::take(&mut self.open_slurs) {
             self.diagnostics
@@ -1601,7 +1699,8 @@ pub(crate) fn chord_symbol_attachment_model(
     musicxml_harmony_text: Option<HarmonyKindText>,
 ) -> TextAttachment {
     TextAttachment {
-        text: text.text.clone(),
+        // As for annotations: a quoted string is an ABC 2.1 §8.2 text string.
+        text: crate::text::decode_text_string(&text.text),
         span: text.span,
         placement: None,
         // No pending carrier means an ABC-native chord (no MusicXML provenance).
@@ -1697,12 +1796,11 @@ fn grace_event_model(
 }
 
 fn grace_note_event_model(note: &NoteSyntax, state: &mut LoweringState) -> GraceNoteEvent {
-    let octave = lowered_octave(note);
-    let ledger_octave = octave.saturating_add(voice_octave_shift(&state.properties));
+    let octave = lowered_octave(note).saturating_add(voice_octave_shift(&state.properties));
     let accidental = note.accidental.map(|accidental| accidental.sign);
     let (effective_accidental, _) = state.effective_accidental(
         note.pitch.step,
-        ledger_octave,
+        octave,
         accidental,
         note.accidental.map(|accidental| accidental.span),
     );
@@ -1823,14 +1921,17 @@ pub(crate) fn middle_octave_shift(text: &str) -> i8 {
     }
     let n_up = note.to_ascii_uppercase();
     let base: i32 = if note.is_ascii_uppercase() { 4 } else { 5 };
-    let marks = octstr.chars().count() as i32;
-    let octnum = base + if octstr.contains('\'') { marks } else { -marks };
+    let marks: i32 = octstr
+        .chars()
+        .map(|mark| if mark == '\'' { 1 } else { -1 })
+        .sum();
+    let octnum = base + marks;
     let gtrans = (if matches!(n_up, 'A' | 'F' | 'D') {
         3
     } else {
         4
     }) - octnum;
-    gtrans as i8
+    gtrans.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8
 }
 
 fn length_multiplier(length: Option<&LengthSyntax>) -> Fraction {

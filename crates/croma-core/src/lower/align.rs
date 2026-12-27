@@ -1,7 +1,9 @@
 //! Lyric and symbol line alignment onto voice timelines.
 
 use crate::diagnostic::Diagnostic;
-use crate::model::{AlignedLyric, AlignedSymbol, AlignedSymbolKind, LyricControl, VoiceTimeline};
+use crate::model::{
+    AlignedLyric, AlignedSymbol, AlignedSymbolKind, LyricControl, TimelineEventKind, VoiceTimeline,
+};
 use crate::syntax::{
     LyricLineSyntax, LyricTokenKind, LyricTokenSyntax, SymbolLineSyntax, SymbolTokenKind,
 };
@@ -63,15 +65,54 @@ fn align_lyrics_for_voice(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let refs = alignable_refs(voice);
-    let contexts = lyric_line_contexts(&refs, lyric_lines);
+    let contexts = lyric_line_contexts(&refs, &music_line_indices(voice), lyric_lines);
 
     for (index, context) in contexts.iter().copied().enumerate() {
         align_lyric_line(voice, &refs, context, &contexts[index + 1..], diagnostics);
     }
 }
 
+/// The source lines that hold this voice's notes and rests, in order.
+fn music_line_indices(voice: &VoiceTimeline) -> Vec<usize> {
+    let mut lines: Vec<usize> = voice
+        .measures
+        .iter()
+        .flat_map(|measure| {
+            measure.events.iter().chain(
+                measure
+                    .overlays
+                    .iter()
+                    .flat_map(|overlay| overlay.events.iter()),
+            )
+        })
+        .filter(|event| {
+            matches!(
+                event.kind,
+                TimelineEventKind::Note { .. } | TimelineEventKind::Rest { .. }
+            )
+        })
+        .map(|event| event.line_index)
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    lines
+}
+
+/// Whether a `w:` or `s:` line is one more verse or layer for the music the
+/// previous such line was for: the voice has no music in between. Continuation
+/// lines, comments and other fields in between do not matter.
+fn follows_same_music(music_lines: &[usize], previous: Option<usize>, line: usize) -> bool {
+    previous.is_some_and(|previous| {
+        let next_music = music_lines.partition_point(|index| *index <= previous);
+        music_lines
+            .get(next_music)
+            .is_none_or(|index| *index >= line)
+    })
+}
+
 fn lyric_line_contexts<'a>(
     refs: &[AlignableRef],
+    music_lines: &[usize],
     lyric_lines: &[&'a LyricLineSyntax],
 ) -> Vec<LyricLineContext<'a>> {
     let mut cursor = 0usize;
@@ -99,7 +140,7 @@ fn lyric_line_contexts<'a>(
         }
         counted_to_line = line.line_index;
         let available_end = refs_before;
-        let adjacent = previous_line.is_some_and(|previous| previous + 1 == line.line_index);
+        let adjacent = follows_same_music(music_lines, previous_line, line.line_index);
         let (start, end, line_verse) = if adjacent {
             verse = verse.saturating_add(1);
             (block_start, block_available_end, verse)
@@ -139,6 +180,9 @@ fn align_lyric_line(
     } = context;
     let mut position = start;
     let mut last_bar_consume: Option<BarMarkerCursor> = None;
+    // A hyphen belongs to the syllable before it; if that one found no note, the
+    // hyphen must not land on the syllable of an earlier note.
+    let mut syllable_attached = false;
     for (token_index, token) in line.tokens.iter().enumerate() {
         match token.kind {
             LyricTokenKind::Syllable => {
@@ -155,13 +199,16 @@ fn align_lyric_line(
                         },
                     );
                     position += 1;
+                    syllable_attached = true;
                 } else {
                     diagnostics.push(lyric_syllable_count_warning(token.span));
+                    syllable_attached = false;
                 }
             }
             LyricTokenKind::Hyphen => {
                 let future_tokens = &line.tokens[token_index + 1..];
-                if position > start
+                if syllable_attached
+                    && position > start
                     && (trailing_word_hyphen(future_tokens)
                         || future_syllable_can_attach(
                             refs,
@@ -308,6 +355,7 @@ fn align_symbols_for_voice(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let refs = alignable_refs(voice);
+    let music_lines = &music_line_indices(voice);
     let mut cursor = 0usize;
     let mut block_start = 0usize;
     let mut block_available_end = 0usize;
@@ -319,7 +367,7 @@ fn align_symbols_for_voice(
             .iter()
             .take_while(|reference| reference.line_index < line.line_index)
             .count();
-        let adjacent = previous_line.is_some_and(|previous| previous + 1 == line.line_index);
+        let adjacent = follows_same_music(music_lines, previous_line, line.line_index);
         let (start, end, line_layer) = if adjacent {
             layer = layer.saturating_add(1);
             (block_start, block_available_end, layer)

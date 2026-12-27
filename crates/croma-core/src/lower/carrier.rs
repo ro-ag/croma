@@ -1,8 +1,9 @@
 //! Compact carrier spelling.
 //!
 //! croma's round-trip carriers (`docs/carriers.md`) have two spellings: the
-//! original `[I:croma-<long-name> …]` and the compact `[I:cr <code> …]` the
-//! writer emits today. Compact is a SPELLING, not a second semantics: this
+//! original `[I:croma-<long-name> …]` and the compact `[I:cr <code> …]`, the only
+//! one the writer emits. The two line forms, `%%cr <code> …` and `I:cr <code> …`,
+//! follow the same rule. Compact is a SPELLING, not a second semantics: this
 //! module rewrites a compact carrier into the exact long-form string the
 //! existing `parse_*_instruction` functions already understand, so there is one
 //! parser per carrier and the two spellings cannot drift apart.
@@ -11,11 +12,12 @@
 /// whole word, not a prefix — `crx dp=a` is a foreign directive, not a carrier.
 pub(crate) const COMPACT_NAMESPACE: &str = "cr";
 
-/// The closed registry: (compact code, long-form name). Only the frequent
-/// carriers are coded; the remaining 15 keep their long spelling in both
-/// directions because recoding them saves ~639 B across a 60-file corpus
-/// sample.
-pub(crate) const COMPACT_CARRIERS: [(&str, &str); 8] = [
+/// The long name of the one carrier that is always a `%%` line.
+pub(crate) const PART_INSTRUMENT_LONG: &str = "croma-musicxml-instrument";
+
+/// The registry: (compact code, long-form name). Every carrier has a code, and
+/// the code is the only spelling croma writes.
+pub(crate) const COMPACT_CARRIERS: [(&str, &str); 23] = [
     ("dp", "croma-direction-placement"),
     ("htx", "croma-harmony-text"),
     ("ht", "croma-harmony-text"),
@@ -24,7 +26,26 @@ pub(crate) const COMPACT_CARRIERS: [(&str, &str); 8] = [
     ("kr", "croma-key-restatement"),
     ("ec", "croma-ending-close"),
     ("mf", "croma-musicxml-forward"),
+    ("in", "croma-musicxml-instrument"),
+    ("ni", "croma-note-instrument"),
+    ("ld", "croma-lyric-duplicate"),
+    ("tp", "croma-tempo"),
+    ("st", "croma-sound-tempo"),
+    ("ik", "croma-initial-key"),
+    ("im", "croma-initial-meter"),
+    ("ts", "croma-time-symbol"),
+    ("sb", "croma-musicxml-sequence-backup"),
+    ("tu", "croma-musicxml-tuplet"),
+    ("ag", "croma-after-grace"),
+    ("cc", "croma-clef-cursor"),
+    ("bs", "croma-barline-style"),
+    ("mn", "croma-measure-number"),
+    ("xs", "croma-xvoice-slur"),
 ];
+
+/// Codes whose fields have a shorter spelling of their own. Every other code
+/// only shortens the name; what follows it is the same in both spellings.
+const RESPELLED_CODES: [&str; 8] = ["dp", "ht", "htx", "le", "mr", "kr", "ec", "mf"];
 
 /// Rewrite `cr <code> [fields]` into its long-form equivalent, or `None` when
 /// the value is not a registered compact carrier (an unknown code, a bare `cr`,
@@ -65,6 +86,12 @@ pub(crate) fn expand_compact_carrier(value: &str) -> Option<String> {
             "croma-ending-close {}",
             expand_ending_close(fields)?
         )),
+        (code, None) if !RESPELLED_CODES.contains(&code) => {
+            let (_, long) = COMPACT_CARRIERS
+                .iter()
+                .find(|(registered, _)| *registered == code)?;
+            Some(format!("{long} {fields}").trim_end().to_owned())
+        }
         _ => None,
     }
 }

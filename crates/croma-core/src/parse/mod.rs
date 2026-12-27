@@ -231,6 +231,10 @@ fn parse_tune_report_with_fields(
                     });
                 }
                 ParsedFieldKind::Tempo(value) => {
+                    if crate::lower::tempo::has_unterminated_quote(&value.value) {
+                        diagnostics
+                            .push(crate::lower::unterminated_tempo_quote_warning(value.span));
+                    }
                     tempo_line = Some(TextLine {
                         text: value.value.clone(),
                         span: value.span,

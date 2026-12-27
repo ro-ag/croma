@@ -128,101 +128,32 @@ impl VoiceTimelineBuilder {
                 self.start_measure_after_barline(span);
             }
             LoweredEvent::KeyChange(key) => {
-                let onset = self.onset;
-                let span = key.source_span;
-                self.current_measure_mut().events.push(VoiceTimedEvent {
-                    onset,
-                    duration: Fraction::zero(),
-                    span,
-                    line_index: 0,
-                    source_order: 0,
-                    alignable: false,
-                    kind: TimelineEventKind::KeyChange(key),
-                    lyrics: Vec::new(),
-                    symbols: Vec::new(),
-                    attachments: EventAttachments::default(),
-                });
+                self.push_change(key.source_span, TimelineEventKind::KeyChange(key));
             }
             LoweredEvent::MeterChange(meter) => {
-                let onset = self.onset;
-                let span = meter.source_span;
-                self.current_measure_mut().events.push(VoiceTimedEvent {
-                    onset,
-                    duration: Fraction::zero(),
-                    span,
-                    line_index: 0,
-                    source_order: 0,
-                    alignable: false,
-                    kind: TimelineEventKind::MeterChange(meter),
-                    lyrics: Vec::new(),
-                    symbols: Vec::new(),
-                    attachments: EventAttachments::default(),
-                });
+                self.meter_duration = meter.duration;
+                self.push_change(meter.source_span, TimelineEventKind::MeterChange(meter));
             }
             LoweredEvent::ClefChange(clef) => {
-                let onset = self.onset;
-                let span = clef.source_span;
-                self.current_measure_mut().events.push(VoiceTimedEvent {
-                    onset,
-                    duration: Fraction::zero(),
-                    span,
-                    line_index: 0,
-                    source_order: 0,
-                    alignable: false,
-                    kind: TimelineEventKind::ClefChange(clef),
-                    lyrics: Vec::new(),
-                    symbols: Vec::new(),
-                    attachments: EventAttachments::default(),
-                });
+                self.push_change(clef.source_span, TimelineEventKind::ClefChange(clef));
             }
             LoweredEvent::TempoChange(tempo) => {
-                let onset = self.onset;
-                let span = tempo.source_span;
-                self.current_measure_mut().events.push(VoiceTimedEvent {
-                    onset,
-                    duration: Fraction::zero(),
-                    span,
-                    line_index: 0,
-                    source_order: 0,
-                    alignable: false,
-                    kind: TimelineEventKind::TempoChange(tempo),
-                    lyrics: Vec::new(),
-                    symbols: Vec::new(),
-                    attachments: EventAttachments::default(),
-                });
+                self.push_change(tempo.source_span, TimelineEventKind::TempoChange(tempo));
             }
             LoweredEvent::SectionLabel { label, span } => {
-                let onset = self.onset;
-                self.current_measure_mut().events.push(VoiceTimedEvent {
-                    onset,
-                    duration: Fraction::zero(),
-                    span,
-                    line_index: 0,
-                    source_order: 0,
-                    alignable: false,
-                    kind: TimelineEventKind::SectionLabel(label),
-                    lyrics: Vec::new(),
-                    symbols: Vec::new(),
-                    attachments: EventAttachments::default(),
-                });
+                self.push_change(span, TimelineEventKind::SectionLabel(label));
             }
             LoweredEvent::MeasureNumber { display_number, .. } => {
                 self.current_measure_mut().display_number = Some(display_number);
             }
             LoweredEvent::Untimed(Event::Spacer { span }) => {
-                let onset = self.onset;
-                self.current_measure_mut().events.push(VoiceTimedEvent {
-                    onset,
-                    duration: Fraction::zero(),
-                    span,
-                    line_index: 0,
-                    source_order: 0,
-                    alignable: false,
-                    kind: TimelineEventKind::Spacer,
-                    lyrics: Vec::new(),
-                    symbols: Vec::new(),
-                    attachments: EventAttachments::default(),
-                });
+                if let Some(overlay) = &mut self.active_overlay {
+                    let event =
+                        instant_event(overlay.actual_duration, span, TimelineEventKind::Spacer);
+                    overlay.events.push(event);
+                } else {
+                    self.push_change(span, TimelineEventKind::Spacer);
+                }
             }
             LoweredEvent::Untimed(Event::Note { .. } | Event::Rest { .. }) => {}
             LoweredEvent::Overlay(overlay) => {
@@ -291,6 +222,27 @@ impl VoiceTimelineBuilder {
                     extend_span(self.current_measure_mut().span, span);
             }
         }
+    }
+
+    /// Record something that takes no time at the point the music has reached. In
+    /// an `&` layer that point is the layer's own, and the change (which is about
+    /// the measure, not the layer) goes among the main voice's events there.
+    fn push_change(&mut self, span: Span, kind: TimelineEventKind) {
+        let Some(overlay) = &self.active_overlay else {
+            let event = instant_event(self.onset, span, kind);
+            self.current_measure_mut().events.push(event);
+            return;
+        };
+        let onset = overlay.actual_duration;
+        let events = &mut self.current_measure_mut().events;
+        let position = events
+            .iter()
+            .position(|event| {
+                onset.less_than(event.onset)
+                    || (event.onset == onset && event.duration != Fraction::zero())
+            })
+            .unwrap_or(events.len());
+        events.insert(position, instant_event(onset, span, kind));
     }
 
     fn push_barline(&mut self, kind: BarlineKind, span: Span) {
@@ -540,6 +492,21 @@ impl VoiceTimelineBuilder {
     }
 }
 
+fn instant_event(onset: Fraction, span: Span, kind: TimelineEventKind) -> VoiceTimedEvent {
+    VoiceTimedEvent {
+        onset,
+        duration: Fraction::zero(),
+        span,
+        line_index: 0,
+        source_order: 0,
+        alignable: false,
+        kind,
+        lyrics: Vec::new(),
+        symbols: Vec::new(),
+        attachments: EventAttachments::default(),
+    }
+}
+
 /// A measure with no events and no overlays at all (the original phantom case:
 /// a fresh measure opened after a trailing bar line with nothing following).
 fn is_empty_measure(measure: &VoiceMeasureTimeline) -> bool {
@@ -727,7 +694,9 @@ fn repeat_ending_parts_model(parts: &[VariantEndingPart]) -> Vec<RepeatEndingPar
                 start: start.value,
                 end: end.value,
             },
-            VariantEndingPart::Text { text, .. } => RepeatEndingPartModel::Text(text.clone()),
+            VariantEndingPart::Text { text, .. } => {
+                RepeatEndingPartModel::Text(crate::text::decode_text_string(text))
+            }
         })
         .collect()
 }

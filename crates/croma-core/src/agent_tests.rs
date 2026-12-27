@@ -36,7 +36,7 @@ fn carrier_topics_show_their_inline_or_header_syntax() {
     for topic in agent_topics() {
         if topic.aliases.iter().any(|a| a.starts_with("croma-")) {
             assert!(
-                topic.body.contains("[I:croma-") || topic.body.contains("%%croma-"),
+                topic.body.contains("[I:cr ") || topic.body.contains("%%cr "),
                 "topic `{}` must show a copy-paste carrier example",
                 topic.id
             );
