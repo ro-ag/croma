@@ -4,7 +4,8 @@ use crate::diagnostic::Span;
 use crate::lower::invalid_tuplet_warning;
 use crate::model::{Accidental, Fraction, RestVisibility};
 use crate::parse::music::{
-    MusicLineParser, invalid_length_warning, is_note_letter, redundant_chord_tie_warning,
+    MusicLineParser, empty_chord_warning, invalid_length_warning, is_note_letter,
+    redundant_chord_tie_warning, trailing_chord_attachment_warning,
 };
 use crate::syntax::{
     AccidentalSyntax, BrokenRhythmDirection, BrokenRhythmSyntax, ChordMemberSyntax, ChordSyntax,
@@ -12,6 +13,10 @@ use crate::syntax::{
     MultiMeasureRestSyntax, MusicItem, MusicTokenKind, NoteSyntax, OctaveMark, OctaveMarkSyntax,
     PitchSyntax, RestSyntax, SlurDirection, SlurSyntax, SpannedNumber, TieSyntax, TupletSyntax,
 };
+
+/// How deep grace groups and chords may stand in each other. Music needs a chord
+/// in a grace group at most; without a limit a hostile file overflows the stack.
+const MAX_NESTING: u32 = 4;
 
 impl<'line> MusicLineParser<'line> {
     pub(super) fn parse_note(&mut self, accidental: Option<AccidentalSyntax>) {
@@ -171,6 +176,7 @@ impl<'line> MusicLineParser<'line> {
         // member (malformed), re-emitted after the chord as a voice-level item.
         let mut pending_member_starts: Vec<SlurSyntax> = Vec::new();
         let mut deferred_slur_ends = Vec::new();
+        let diagnostics_before = self.diagnostics.len();
 
         while let Some(ch) = self.peek_char() {
             match ch {
@@ -243,10 +249,31 @@ impl<'line> MusicLineParser<'line> {
                         }
                     }
                 }
+                '.' if self.starts_with(".-") => {
+                    if let Some(tie) = self.parse_chord_member_tie() {
+                        self.diagnostics.push(redundant_chord_tie_warning(tie.span));
+                        if let Some(last) = members.last_mut()
+                            && last.tie.is_none()
+                        {
+                            last.tie = Some(tie);
+                        }
+                    }
+                }
+                '.' if self.starts_with(".(") => {
+                    pending_member_starts.push(self.parse_member_slur(SlurDirection::Start));
+                }
+                '.' if self.starts_with(".)") => {
+                    let end = self.parse_member_slur(SlurDirection::End);
+                    if let Some(last) = members.last_mut() {
+                        last.slur_ends.push(end);
+                    } else {
+                        deferred_slur_ends.push(end);
+                    }
+                }
                 '"' => self.parse_quoted_text(),
-                '{' => self.parse_grace_group(),
+                '{' if self.nesting < MAX_NESTING => self.parse_grace_group(),
                 '!' | '+' => self.parse_decoration(ch),
-                '.' => self.parse_dot(),
+                '.' => self.parse_shorthand_decoration(),
                 '~' | 'H' | 'L' | 'M' | 'O' | 'P' | 'S' | 'T' | 'u' | 'v' => {
                     self.parse_shorthand_decoration()
                 }
@@ -255,26 +282,10 @@ impl<'line> MusicLineParser<'line> {
                     .peek_next_char()
                     .is_some_and(|next| next.is_ascii_digit()) =>
                 {
-                    let slur_start = self.index;
-                    self.bump_char();
-                    let span = self.span(slur_start, self.index);
-                    self.push_token(MusicTokenKind::Slur, span);
-                    pending_member_starts.push(SlurSyntax {
-                        span,
-                        dotted: false,
-                        direction: SlurDirection::Start,
-                    });
+                    pending_member_starts.push(self.parse_member_slur(SlurDirection::Start));
                 }
                 ')' => {
-                    let slur_start = self.index;
-                    self.bump_char();
-                    let span = self.span(slur_start, self.index);
-                    self.push_token(MusicTokenKind::Slur, span);
-                    let end = SlurSyntax {
-                        span,
-                        dotted: false,
-                        direction: SlurDirection::End,
-                    };
+                    let end = self.parse_member_slur(SlurDirection::End);
                     // `)` closes a slur on the member it follows; with no preceding
                     // member it is deferred to a voice-level item after the chord.
                     if let Some(last) = members.last_mut() {
@@ -323,6 +334,15 @@ impl<'line> MusicLineParser<'line> {
             return;
         }
 
+        // What stands after the last member has no note to bind to, and none outside
+        // the brackets may take it.
+        let trailing = self.take_pending_attachments();
+        if let Some(from) = trailing.span_start() {
+            let to = close_span.map_or(from, |close| close.start);
+            self.diagnostics
+                .push(trailing_chord_attachment_warning(Span::new(from, to)));
+        }
+
         let length = self.parse_length_suffix();
         let end = length
             .as_ref()
@@ -330,6 +350,10 @@ impl<'line> MusicLineParser<'line> {
             .unwrap_or(self.index);
         let span = self.span(start, end);
         self.push_token(MusicTokenKind::Chord, span);
+        // Say so when nothing inside the brackets has been reported already.
+        if members.is_empty() && self.diagnostics.len() == diagnostics_before {
+            self.diagnostics.push(empty_chord_warning(span));
+        }
         self.items.push(MusicItem::Chord(ChordSyntax {
             span,
             attachments,
@@ -352,17 +376,18 @@ impl<'line> MusicLineParser<'line> {
     /// return it as a [`TieSyntax`]. ABC 2.1 §4.11 allows ties on chord members
     /// (`[DA-]`). Returns `None` when the next character is not a tie.
     fn parse_chord_member_tie(&mut self) -> Option<TieSyntax> {
-        if self.peek_char() != Some('-') {
+        let dotted = self.starts_with(".-");
+        if !dotted && self.peek_char() != Some('-') {
             return None;
         }
         let start = self.index;
+        if dotted {
+            self.bump_char();
+        }
         self.bump_char();
         let span = self.span(start, self.index);
         self.push_token(MusicTokenKind::Tie, span);
-        Some(TieSyntax {
-            span,
-            dotted: false,
-        })
+        Some(TieSyntax { span, dotted })
     }
 
     pub(super) fn parse_grace_group(&mut self) {
@@ -371,6 +396,7 @@ impl<'line> MusicLineParser<'line> {
         // `c`), so stash them while the inner elements parse — otherwise the
         // first grace note inside the braces would steal them.
         let stashed = std::mem::take(&mut self.pending_attachments);
+        self.nesting += 1;
         let start = self.index;
         self.bump_char();
         let slash_span = if self.peek_char() == Some('/') {
@@ -427,22 +453,41 @@ impl<'line> MusicLineParser<'line> {
                     elements.push(GraceElementSyntax::Rest(rest));
                 }
                 '(' => {
-                    let slur = self.parse_grace_slur(SlurDirection::Start);
+                    let slur = self.parse_member_slur(SlurDirection::Start);
                     elements.push(GraceElementSyntax::Slur(slur));
                 }
                 ')' => {
-                    let slur = self.parse_grace_slur(SlurDirection::End);
+                    let slur = self.parse_member_slur(SlurDirection::End);
                     elements.push(GraceElementSyntax::Slur(slur));
                 }
                 '[' => {
+                    // The chord may bring along slurs that open or close just
+                    // outside its members; they belong to the grace group too.
+                    let first_item = self.items.len();
                     self.parse_chord(false);
-                    if let Some(MusicItem::Chord(chord)) = self.items.pop() {
-                        elements.push(GraceElementSyntax::Chord(chord));
+                    for item in self.items.split_off(first_item) {
+                        match item {
+                            MusicItem::Chord(chord) => {
+                                elements.push(GraceElementSyntax::Chord(chord));
+                            }
+                            MusicItem::Slur(slur) => {
+                                elements.push(GraceElementSyntax::Slur(slur));
+                            }
+                            item => self.items.push(item),
+                        }
                     }
+                }
+                '.' if self.starts_with(".(") => {
+                    let slur = self.parse_member_slur(SlurDirection::Start);
+                    elements.push(GraceElementSyntax::Slur(slur));
+                }
+                '.' if self.starts_with(".)") => {
+                    let slur = self.parse_member_slur(SlurDirection::End);
+                    elements.push(GraceElementSyntax::Slur(slur));
                 }
                 '"' => self.parse_quoted_text(),
                 '!' | '+' => self.parse_decoration(ch),
-                '.' => self.parse_dot(),
+                '.' => self.parse_shorthand_decoration(),
                 '~' | 'H' | 'L' | 'M' | 'O' | 'P' | 'S' | 'T' | 'u' | 'v' => {
                     self.parse_shorthand_decoration()
                 }
@@ -468,6 +513,7 @@ impl<'line> MusicLineParser<'line> {
         // Restore the caller's pending bundle, then re-append any leftover
         // inner pendings (e.g. trailing quoted text right before `}`) so they
         // bind to the next main note in source order.
+        self.nesting -= 1;
         let inner_leftovers = std::mem::take(&mut self.pending_attachments);
         self.pending_attachments = stashed;
         self.pending_attachments.extend(inner_leftovers);
@@ -493,14 +539,20 @@ impl<'line> MusicLineParser<'line> {
         }
     }
 
-    fn parse_grace_slur(&mut self, direction: SlurDirection) -> SlurSyntax {
+    /// Consume a slur mark (`(`, `)` or its dotted `.(`, `.)` form) written inside
+    /// a chord or grace group, for the caller to bind to a member.
+    fn parse_member_slur(&mut self, direction: SlurDirection) -> SlurSyntax {
         let start = self.index;
+        let dotted = self.peek_char() == Some('.');
+        if dotted {
+            self.bump_char();
+        }
         self.bump_char();
         let span = self.span(start, self.index);
         self.push_token(MusicTokenKind::Slur, span);
         SlurSyntax {
             span,
-            dotted: false,
+            dotted,
             direction,
         }
     }
@@ -609,7 +661,15 @@ impl<'line> MusicLineParser<'line> {
                 ));
                 1
             }
-            (_, Some(number)) => number.value,
+            (slashes, Some(number)) => {
+                if slashes > 1 {
+                    self.diagnostics.push(invalid_length_warning(
+                        span,
+                        "Extra slashes before a length denominator were ignored",
+                    ));
+                }
+                number.value
+            }
             (slashes, None) => slash_denominator(slashes).unwrap_or_else(|| {
                 self.diagnostics.push(invalid_length_warning(
                     span,

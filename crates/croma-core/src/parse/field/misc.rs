@@ -81,17 +81,39 @@ pub(super) fn mode_for_version(version: &AbcVersion) -> Option<ParseMode> {
     }
 }
 
-pub(super) fn trim_quoted_value_span(value: &str, start_offset: usize) -> Spanned<String> {
+/// The value without its quotes, on one line; `unescape` undoes `\"` and `\\`.
+pub(super) fn trim_quoted_value_span(
+    value: &str,
+    start_offset: usize,
+    unescape: bool,
+) -> Spanned<String> {
     let trimmed = trim_value_span(value, start_offset);
     if trimmed.value.len() >= 2 && trimmed.value.starts_with('"') && trimmed.value.ends_with('"') {
         let inner_start = trimmed.span.start + 1;
         let inner_end = trimmed.span.end.saturating_sub(1);
-        return Spanned::new(
-            crate::escape::unescape_quoted(&trimmed.value[1..trimmed.value.len() - 1]),
-            Span::new(inner_start, inner_end),
-        );
+        let inner = on_one_line(&trimmed.value[1..trimmed.value.len() - 1]);
+        let inner = if unescape {
+            crate::escape::unescape_quoted(&inner)
+        } else {
+            inner
+        };
+        return Spanned::new(inner, Span::new(inner_start, inner_end));
     }
     trimmed
+}
+
+/// The value on one line, for text that is kept as written and written back: a
+/// `+:` continuation is joined with a line end and padding (see
+/// `FieldParser::field_value`), which a field cannot contain.
+pub(super) fn on_one_line(value: &str) -> String {
+    if !value.contains('\n') {
+        return value.to_owned();
+    }
+    value
+        .split('\n')
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub(super) fn split_assignment(value: Spanned<String>) -> (Spanned<String>, Spanned<String>) {
@@ -267,6 +289,12 @@ impl<'source> FieldParser<'source> {
                         scope,
                         HeaderPhase::TuneBody,
                     );
+                    if matches!(
+                        self.fields[field_index].kind,
+                        ParsedFieldKind::Interpretation(_) | ParsedFieldKind::UserSymbol(_)
+                    ) {
+                        tune.record_dialect_change(self.fields[field_index].line_index);
+                    }
                     self.tunes[tune_index] = Some(tune);
                 }
             }
@@ -322,6 +350,7 @@ impl<'source> FieldParser<'source> {
                                 version,
                                 span,
                             );
+                            tune.record_dialect_change(self.fields[field_index].line_index);
                         }
                         _ => {}
                     }

@@ -8,9 +8,9 @@ use crate::model::{
 use super::engrave::beam::{self, BeamInput, BeamSegment, Meter};
 use super::engrave::stem;
 use super::{
-    FractionExt, MeasureSequence, MusicXmlWriter, NoteWrite, SequenceEvent, TimeModification,
-    TupletNumbers, unsupported_note_type_warning, unsupported_tuplet_time_modification_warning,
-    variable_chord_duration_export_warning,
+    FractionExt, MeasureChange, MeasureSequence, MusicXmlWriter, NoteWrite, SequenceEvent,
+    TimeModification, TupletNumbers, octave_out_of_range_warning, unsupported_note_type_warning,
+    unsupported_tuplet_time_modification_warning, variable_chord_duration_export_warning,
 };
 
 /// The engraving hints computed for one sequence, consumed by the note writer.
@@ -24,6 +24,21 @@ pub(crate) struct SequencePlan {
     stems: HashMap<usize, bool>,
     /// Multi-voice rest `<display-step>`/`<display-octave>` per rest event index.
     rest_display: HashMap<usize, (char, i8)>,
+}
+
+/// What the other notes of a flat chord take from its first.
+#[derive(Clone, Copy)]
+struct ChordHead {
+    time_modification: Option<TimeModification>,
+}
+
+/// The `<time-modification>` a chord's first note gives the others: its tuplets',
+/// or that of a measured tremolo, which has no `<tuplet>`.
+fn chord_time_modification(head: &EventAttachments) -> Option<TimeModification> {
+    TimeModification::composite(&head.tuplets)
+        .ok()
+        .flatten()
+        .or_else(|| tremolo_time_modification_for(head))
 }
 
 /// The per-event engraving hints threaded into the note writer.
@@ -46,6 +61,15 @@ impl EventEngrave<'_> {
 /// a whole-note-unit fraction.
 fn frac_ticks(f: Fraction) -> i64 {
     i64::from(f.numerator) * 1920 / i64::from(f.denominator.max(1))
+}
+
+/// The duration a note is written with: its sounding one without the tuplet.
+fn written_duration(sounding: Fraction, tuplet: Option<TimeModification>) -> Fraction {
+    tuplet
+        .and_then(|tuplet| {
+            sounding.checked_mul(Fraction::new(tuplet.actual_notes, tuplet.normal_notes))
+        })
+        .unwrap_or(sounding)
 }
 
 /// Written beam/flag count for a MusicXML note type (eighth = 1, 16th = 2, ...);
@@ -122,21 +146,18 @@ impl<'score> MusicXmlWriter<'score> {
     ) -> Fraction {
         let mut cursor = Fraction::zero();
         let mut last_onset = Fraction::zero();
-        let tuplet_numbers = sequence_tuplet_numbers(sequence);
+        let tuplet_numbers = sequence_tuplet_numbers(
+            sequence,
+            self.open_tuplets
+                .entry(sequence.voice_number.clone())
+                .or_default(),
+        );
         let plan = self.build_engrave_plan(sequence);
         self.tuplet_brackets = plan.brackets;
         for (index, event) in sequence.events.iter().enumerate() {
             let onset = event.onset();
-            let is_chord_member = event.is_chord_member();
-            if is_chord_member && onset == last_onset {
-                self.write_event(
-                    event,
-                    sequence,
-                    part,
-                    &tuplet_numbers,
-                    true,
-                    EventEngrave::EMPTY,
-                );
+            if event.is_chord_member() && onset == last_onset {
+                // Written with its head.
                 continue;
             }
             if let Some((clef, pre_backup, cursor_forward)) = event.clef_cursor_script() {
@@ -162,13 +183,76 @@ impl<'score> MusicXmlWriter<'score> {
                 stem: plan.stems.get(&index).copied(),
                 rest_display: plan.rest_display.get(&index).copied(),
             };
-            self.write_event(event, sequence, part, &tuplet_numbers, false, engrave);
+            // A flat (overlay) chord: the head and the members after it. What hangs
+            // on any of its notes goes before or after the chord as a whole, as
+            // nothing may stand between its notes.
+            let members = if event.advances_time() {
+                let rest = &sequence.events[index + 1..];
+                let count = rest
+                    .iter()
+                    .take_while(|next| next.is_chord_member() && next.onset() == onset)
+                    .count();
+                &rest[..count]
+            } else {
+                &[]
+            };
+            let chord = || std::iter::once(event).chain(members);
+            for attachments in chord().flat_map(SequenceEvent::note_attachments) {
+                self.write_harmony_and_directions(attachments, sequence, part);
+            }
+            for attachments in chord().flat_map(SequenceEvent::note_attachments) {
+                self.write_grace_groups(attachments, sequence, part, &tuplet_numbers);
+            }
+            self.write_event(event, sequence, part, &tuplet_numbers, None, engrave);
+            if !members.is_empty() {
+                let head = ChordHead {
+                    time_modification: chord_time_modification(event.attachments()),
+                };
+                let engrave = EventEngrave {
+                    stem: engrave.stem,
+                    ..EventEngrave::EMPTY
+                };
+                for member in members {
+                    self.write_event(member, sequence, part, &tuplet_numbers, Some(head), engrave);
+                }
+            }
+            for attachments in chord().flat_map(SequenceEvent::note_attachments) {
+                self.write_after_grace_groups(attachments, sequence, part, &tuplet_numbers);
+            }
             if event.advances_time() {
                 cursor = cursor.saturating_add(event.duration());
                 last_onset = onset;
             }
         }
         cursor
+    }
+
+    /// Write a key or meter change, which holds for the whole part, unless another
+    /// voice of the part has written the same one at the same place.
+    fn write_change_once(
+        &mut self,
+        onset: Fraction,
+        sequence: &MeasureSequence<'score>,
+        write: impl FnOnce(&mut Self),
+    ) {
+        let start = self.xml.output.len();
+        write(self);
+        let written = &self.xml.output[start..];
+        let repeated = self.measure_changes.iter().any(|change| {
+            change.onset == onset
+                && change.voice_number != sequence.voice_number
+                && change.xml == written
+        });
+        if repeated {
+            self.xml.output.truncate(start);
+        } else {
+            let change = MeasureChange {
+                onset,
+                voice_number: sequence.voice_number.clone(),
+                xml: written.to_owned(),
+            };
+            self.measure_changes.push(change);
+        }
     }
 
     /// Compute the engraving plan (beams, tuplet brackets, stems, multi-voice rest
@@ -186,24 +270,35 @@ impl<'score> MusicXmlWriter<'score> {
             return plan;
         }
 
-        let clef = sequence.clef_text.as_deref();
+        let mut clef = sequence.clef_text.as_deref();
+        let mut clefs = Vec::new();
         let mut unit_indices = Vec::new();
         let mut inputs = Vec::new();
-        let mut distances = Vec::new();
+        let mut distances: Vec<Vec<i32>> = Vec::new();
         let mut has_stem = Vec::new();
         for (index, event) in sequence.events.iter().enumerate() {
-            if !event.advances_time() || event.is_chord_member() {
+            if let SequenceEvent::Timed(timed) = event
+                && let TimedEventKind::ClefChange(change) = &timed.kind
+            {
+                clef = Some(change.clef.text.as_str());
+            }
+            if event.is_chord_member() {
+                // A flat chord's other notes; the head's stem is theirs too.
+                if let Some(head) = distances.last_mut() {
+                    head.extend(event_distances(event, clef));
+                }
+                continue;
+            }
+            if !event.advances_time() {
                 continue;
             }
             let attachments = event.attachments();
-            let time_modification = TimeModification::composite(&attachments.tuplets)
-                .ok()
-                .flatten();
+            let time_modification = chord_time_modification(attachments);
             let spelling = note_spelling(event.duration(), time_modification);
             let is_rest = event.is_rest();
             inputs.push(BeamInput {
                 rtick: frac_ticks(event.onset()),
-                dur: frac_ticks(event.duration()),
+                dur: frac_ticks(written_duration(event.duration(), time_modification)),
                 beams: beam_flag_count(spelling.note_type),
                 is_rest,
                 tuplet_id: attachments
@@ -215,11 +310,26 @@ impl<'score> MusicXmlWriter<'score> {
             distances.push(event_distances(event, clef));
             has_stem.push(!is_rest && stem::note_type_has_stem(spelling.note_type));
             unit_indices.push(index);
+            clefs.push(clef);
         }
 
         // The beam grouping (empty groups under a free/unknown meter → per-note stems).
-        let beam_plan =
-            meter_grid(self.active_meter.as_ref()).map(|meter| beam::plan(&inputs, meter));
+        // The meter is the one the measure opens with, which the writer has not
+        // reached yet when the measure itself changes it.
+        let meter = sequence
+            .events
+            .iter()
+            .take_while(|event| !event.advances_time())
+            .filter_map(|event| match event {
+                SequenceEvent::Timed(timed) => match &timed.kind {
+                    TimedEventKind::MeterChange(meter) => Some(meter),
+                    _ => None,
+                },
+                SequenceEvent::Overlay(_) => None,
+            })
+            .last()
+            .or(self.active_meter.as_ref());
+        let beam_plan = meter_grid(meter).map(|meter| beam::plan(&inputs, meter));
         let groups: &[Vec<usize>] = beam_plan.as_ref().map_or(&[], |plan| &plan.groups);
 
         if options.beams
@@ -275,7 +385,7 @@ impl<'score> MusicXmlWriter<'score> {
                 if inputs[pos].is_rest {
                     plan.rest_display.insert(
                         unit_indices[pos],
-                        stem::rest_display(clef, sequence.staff_voice_slot),
+                        stem::rest_display(clefs[pos], sequence.staff_voice_slot),
                     );
                 }
             }
@@ -290,12 +400,12 @@ impl<'score> MusicXmlWriter<'score> {
         sequence: &MeasureSequence<'score>,
         part: &Part,
         tuplet_numbers: &TupletNumbers,
-        chord_member: bool,
+        chord_head: Option<ChordHead>,
         engrave: EventEngrave<'_>,
     ) {
         let attachments = event.attachments();
-        self.write_harmony_and_directions(attachments, sequence, part);
-        self.write_grace_groups(attachments, sequence, part, tuplet_numbers);
+        let chord_member = chord_head.is_some();
+        let chord_tuplet_time_modification = chord_head.and_then(|head| head.time_modification);
         match event {
             SequenceEvent::Timed(timed) => match &timed.kind {
                 TimedEventKind::Note(note) => {
@@ -312,7 +422,7 @@ impl<'score> MusicXmlWriter<'score> {
                             unpitched: sequence.unpitched,
                             grace: false,
                             grace_slash: false,
-                            chord_tuplet_time_modification: None,
+                            chord_tuplet_time_modification,
                         },
                         sequence,
                         part,
@@ -361,11 +471,15 @@ impl<'score> MusicXmlWriter<'score> {
                 // is reached once measure_sequences admits these).
                 TimedEventKind::KeyChange(key) => {
                     self.active_key = Some(key.clone());
-                    self.write_mid_tune_key(key);
+                    self.write_change_once(timed.onset, sequence, |writer| {
+                        writer.write_mid_tune_key(key);
+                    });
                 }
                 TimedEventKind::MeterChange(meter) => {
                     self.active_meter = Some(meter.clone());
-                    self.write_mid_tune_meter(meter);
+                    self.write_change_once(timed.onset, sequence, |writer| {
+                        writer.write_mid_tune_meter(meter);
+                    });
                 }
                 TimedEventKind::ClefChange(clef) => {
                     if let Some(cursor_back) = clef.musicxml_cursor_back {
@@ -415,7 +529,7 @@ impl<'score> MusicXmlWriter<'score> {
                             unpitched: sequence.unpitched,
                             grace: false,
                             grace_slash: false,
-                            chord_tuplet_time_modification: None,
+                            chord_tuplet_time_modification,
                         },
                         sequence,
                         part,
@@ -463,7 +577,6 @@ impl<'score> MusicXmlWriter<'score> {
                 | TimelineEventKind::VariantEndingClose { .. } => {}
             },
         }
-        self.write_after_grace_groups(attachments, sequence, part, tuplet_numbers);
     }
 
     fn write_chord(
@@ -487,13 +600,7 @@ impl<'score> MusicXmlWriter<'score> {
         // attachments. Members carry no `tuplets`, so without inheriting this they
         // would emit no `<time-modification>` and drop the ratio. The head derives
         // it from `event_attachments` itself; members get it as the override.
-        let chord_tuplet_time_modification =
-            TimeModification::composite(&event_attachments.tuplets)
-                .ok()
-                .flatten()
-                // A measured tremolo on a chord carries its `<time-modification>` with no
-                // `<tuplet>`; members inherit it from the chord's tremolo decoration too.
-                .or_else(|| tremolo_time_modification_for(event_attachments));
+        let chord_tuplet_time_modification = chord_time_modification(event_attachments);
         for (index, member) in chord.members.iter().enumerate() {
             let attachments = if index == 0 {
                 event_attachments.clone()
@@ -550,15 +657,16 @@ impl<'score> MusicXmlWriter<'score> {
         let attrs = print_no.then_some([("print-object", "no")]);
         let attrs_slice = attrs.as_ref().map_or(&[][..], |attrs| &attrs[..]);
         self.xml.start("note", attrs_slice);
-        if note.chord_member {
-            self.xml.empty("chord", &[]);
-        }
+        // The schema orders <grace/> before <chord/>.
         if note.grace {
             if note.grace_slash {
                 self.xml.empty("grace", &[("slash", "yes")]);
             } else {
                 self.xml.empty("grace", &[]);
             }
+        }
+        if note.chord_member {
+            self.xml.empty("chord", &[]);
         }
         if let Some(pitch) = note.pitch {
             if note.unpitched {
@@ -614,8 +722,12 @@ impl<'score> MusicXmlWriter<'score> {
             && !note.grace
             && let Some(instrument) = &note.attachments.instrument
         {
-            self.xml
-                .empty("instrument", &[("id", instrument.id.as_str())]);
+            let id = self
+                .ids
+                .note_instrument(self.part_index, &instrument.id)
+                .unwrap_or(&instrument.id)
+                .to_owned();
+            self.xml.empty("instrument", &[("id", id.as_str())]);
         }
         self.xml.text_element("voice", &sequence.voice_number);
         if !omit_inexpressible_rest_spelling {
@@ -699,7 +811,8 @@ impl<'score> MusicXmlWriter<'score> {
         if pitch.alter != 0 {
             self.xml.text_element("alter", &pitch.alter.to_string());
         }
-        self.xml.text_element("octave", &pitch.octave.to_string());
+        let octave = self.writable_octave(pitch);
+        self.xml.text_element("octave", &octave.to_string());
         self.xml.end("pitch");
     }
 
@@ -707,13 +820,30 @@ impl<'score> MusicXmlWriter<'score> {
         self.xml.start("unpitched", &[]);
         self.xml
             .text_element("display-step", &pitch.step.to_string());
-        self.xml
-            .text_element("display-octave", &pitch.octave.to_string());
+        let octave = self.writable_octave(pitch);
+        self.xml.text_element("display-octave", &octave.to_string());
         self.xml.end("unpitched");
     }
 
+    /// The pitch's octave, moved into the 0 to 9 that MusicXML allows.
+    fn writable_octave(&mut self, pitch: &Pitch) -> i8 {
+        let octave = pitch.octave.clamp(0, 9);
+        if octave != pitch.octave {
+            self.diagnostics.push(octave_out_of_range_warning(
+                pitch.spelling_source,
+                pitch.octave,
+                octave,
+            ));
+        }
+        octave
+    }
+
     fn write_ties(&mut self, ties: &[crate::model::TieAttachment]) {
-        for tie in ties {
+        // A note has at most one `<tie>` of each type, however many arcs it has.
+        for (index, tie) in ties.iter().enumerate() {
+            if ties[..index].iter().any(|earlier| earlier.role == tie.role) {
+                continue;
+            }
             self.xml.empty(
                 "tie",
                 &[(
@@ -755,9 +885,15 @@ fn ordered_tuplet_notation_attachments(attachments: &EventAttachments) -> EventA
     ordered
 }
 
-fn sequence_tuplet_numbers(sequence: &MeasureSequence<'_>) -> TupletNumbers {
-    let mut numbers = TupletNumbers::default();
-    let mut active = Vec::<(u32, u32)>::new();
+/// The `<tuplet number>` of each tuplet in the sequence. `active` holds the
+/// voice's tuplets that an earlier measure left open.
+fn sequence_tuplet_numbers(
+    sequence: &MeasureSequence<'_>,
+    active: &mut Vec<(u32, u32)>,
+) -> TupletNumbers {
+    let mut numbers = TupletNumbers {
+        pairs: active.clone(),
+    };
 
     for event in &sequence.events {
         let mut starts = event
@@ -775,7 +911,7 @@ fn sequence_tuplet_numbers(sequence: &MeasureSequence<'_>) -> TupletNumbers {
             {
                 continue;
             }
-            let number = next_tuplet_number(&active);
+            let number = next_tuplet_number(active);
             numbers.pairs.push((tuplet.pair_id, number));
             active.push((tuplet.pair_id, number));
         }
@@ -835,6 +971,8 @@ fn note_spelling(
         };
     }
 
+    // Set when a tuplet's written duration has no note type.
+    let mut unspellable_tuplet = false;
     // An explicit tuplet time-modification spells the WRITTEN (de-tupletted)
     // duration: sounding x actual/normal (ABC 2.1 §4.13). Spelling the
     // sounding duration plainly first produced internally-inconsistent
@@ -857,6 +995,7 @@ fn note_spelling(
                 }
             }
         }
+        unspellable_tuplet = true;
     }
 
     for candidate in note_type_candidates() {
@@ -866,7 +1005,7 @@ fn note_spelling(
                     note_type: candidate.name,
                     dots,
                     time_modification: None,
-                    unsupported: false,
+                    unsupported: unspellable_tuplet,
                 };
             }
         }
@@ -892,7 +1031,7 @@ fn note_spelling(
                             actual_notes,
                             normal_notes,
                         }),
-                        unsupported: false,
+                        unsupported: unspellable_tuplet,
                     };
                 }
             }

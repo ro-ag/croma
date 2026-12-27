@@ -62,7 +62,6 @@ impl<'score> MusicXmlWriter<'score> {
         // to the FIRST grace note. Slurs written inside the braces bind to the
         // individual grace events that lowering paired from source order.
         let mut first_note = true;
-        let mut first_chord_member = true;
         for event in &group.events {
             match &event.kind {
                 GraceEventKind::Note(note) => {
@@ -83,8 +82,10 @@ impl<'score> MusicXmlWriter<'score> {
                         part,
                         tuplet_numbers,
                     );
+                    // Direction-class grace decorations follow the grace note;
+                    // directions before a grace run are principal-note prefixes.
+                    self.write_harmony_and_directions(&attachments, sequence, part);
                     first_note = false;
-                    first_chord_member = false;
                 }
                 GraceEventKind::Rest(rest) => {
                     let attachments = grace_rest_attachments(group, event, first_note);
@@ -110,10 +111,10 @@ impl<'score> MusicXmlWriter<'score> {
                         EventEngrave::EMPTY,
                     );
                     first_note = false;
-                    first_chord_member = false;
                 }
                 GraceEventKind::Chord(notes) => {
                     let mut event_first_note = true;
+                    let mut written = Vec::with_capacity(notes.len());
                     for note in notes {
                         let attachments = if event_first_note {
                             grace_event_attachments(group, event, first_note, note)
@@ -124,7 +125,7 @@ impl<'score> MusicXmlWriter<'score> {
                             GraceNoteWrite {
                                 note,
                                 source: event.source_span,
-                                chord_member: !first_chord_member,
+                                chord_member: !event_first_note,
                                 slash: group.slash.is_some(),
                                 display_duration: grace_display_duration(
                                     group.note_count,
@@ -136,9 +137,13 @@ impl<'score> MusicXmlWriter<'score> {
                             part,
                             tuplet_numbers,
                         );
+                        written.push(attachments);
                         first_note = false;
-                        first_chord_member = false;
                         event_first_note = false;
+                    }
+                    // Nothing may stand between the notes of a chord.
+                    for attachments in &written {
+                        self.write_harmony_and_directions(attachments, sequence, part);
                     }
                 }
             }
@@ -173,9 +178,6 @@ impl<'score> MusicXmlWriter<'score> {
             tuplet_numbers,
             EventEngrave::EMPTY,
         );
-        // Direction-class grace decorations follow the grace note; directions
-        // before a grace run are principal-note prefixes.
-        self.write_harmony_and_directions(attachments, sequence, part);
     }
 }
 

@@ -122,11 +122,21 @@ impl<'line> MusicLineParser<'line> {
     pub(super) fn parse_invalid_decoration(&mut self, delimiter: char) {
         let start = self.index;
         self.bump_char();
+        let after_delimiter = self.index;
+        let mut closed = false;
         while let Some(ch) = self.peek_char() {
-            self.bump_char();
-            if ch == delimiter || ch.is_whitespace() || is_barline_char(ch) {
+            if ch.is_whitespace() || is_barline_char(ch) {
                 break;
             }
+            self.bump_char();
+            if ch == delimiter {
+                closed = true;
+                break;
+            }
+        }
+        if !closed {
+            // A lone delimiter must not take the notes after it with it.
+            self.index = after_delimiter;
         }
         let span = self.span(start, self.index);
         self.push_token(MusicTokenKind::Malformed, span);

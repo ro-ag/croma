@@ -166,3 +166,29 @@ fn clear_to_empty_then_garbage_never_panics() {
     );
     assert_eq!(store.get(&uri()), Some("[[["));
 }
+
+#[test]
+fn an_edit_past_the_end_of_a_line_keeps_its_line_break() {
+    for (before, after) in [
+        ("X:1\nK:C\n", "X:2\nK:C\n"),
+        ("X:1\r\nK:C\r\n", "X:2\r\nK:C\r\n"),
+    ] {
+        let mut store = DocumentStore::new();
+        store.open(uri(), before.to_string());
+        store.change(
+            &uri(),
+            vec![ranged(0, 0, 0, 999, "X:2")],
+            PositionEncoding::Utf8,
+        );
+        assert_eq!(store.get(&uri()), Some(after));
+    }
+}
+
+#[test]
+fn an_edit_of_the_whole_text_replaces_its_bom() {
+    let mut store = DocumentStore::new();
+    store.open(uri(), "\u{feff}X:1\nC  D|\n".to_string());
+    let edit = ranged(0, 0, 2, 0, "\u{feff}X:1\nC D|\n");
+    store.change(&uri(), vec![edit], PositionEncoding::Utf16);
+    assert_eq!(store.get(&uri()), Some("\u{feff}X:1\nC D|\n"));
+}

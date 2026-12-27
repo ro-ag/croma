@@ -1,34 +1,17 @@
 //! Key-signature (`K:`) field parsing.
 
-use super::misc::tokens_with_spans;
+use super::misc::{on_one_line, tokens_with_spans};
 use super::voice::parse_voice_properties;
 use super::*;
 use crate::diagnostic::Span;
 
 pub(crate) fn parse_key(value: &str, value_span: Span) -> KeySignature {
     let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+    if trimmed.is_empty() {
         return KeySignature {
-            raw: trimmed.to_owned(),
+            raw: String::new(),
             tonic: None,
             mode: KeyMode::None,
-            accidentals: Vec::new(),
-            explicit: false,
-            compact_accidentals_ignored: false,
-            tonic_trailing_junk_ignored: false,
-            properties: VoiceProperties::default(),
-        };
-    }
-
-    if trimmed == "HP" || trimmed == "Hp" {
-        return KeySignature {
-            raw: trimmed.to_owned(),
-            tonic: None,
-            mode: if trimmed == "HP" {
-                KeyMode::HighlandPipes
-            } else {
-                KeyMode::HighlandPipesMarked
-            },
             accidentals: Vec::new(),
             explicit: false,
             compact_accidentals_ignored: false,
@@ -44,7 +27,16 @@ pub(crate) fn parse_key(value: &str, value_span: Span) -> KeySignature {
     let mut tonic_trailing_junk_ignored = false;
     let mut token_start = 0;
 
-    if let Some(first) = tokens.first()
+    let named = tokens
+        .first()
+        .and_then(|first| parse_named_key(&first.value));
+    let is_named = named.is_some();
+    if let Some(named) = named {
+        // `none`, `HP` and `Hp` are whole keys, and like any other key they
+        // may be followed by clef and octave modifiers (`K:none octave=-1`).
+        mode = named;
+        token_start = 1;
+    } else if let Some(first) = tokens.first()
         && let Some((parsed_tonic, inline_mode, junk_ignored)) = parse_tonic_token(&first.value)
     {
         tonic = Some(parsed_tonic);
@@ -56,7 +48,8 @@ pub(crate) fn parse_key(value: &str, value_span: Span) -> KeySignature {
         token_start = 1;
     }
 
-    if let Some(token) = tokens.get(token_start)
+    if !is_named
+        && let Some(token) = tokens.get(token_start)
         && let Some(parsed_mode) = parse_key_mode(&token.value)
     {
         explicit = parsed_mode == KeyMode::Explicit;
@@ -86,7 +79,7 @@ pub(crate) fn parse_key(value: &str, value_span: Span) -> KeySignature {
     };
 
     KeySignature {
-        raw: trimmed.to_owned(),
+        raw: on_one_line(trimmed),
         tonic,
         mode,
         accidentals,
@@ -94,6 +87,16 @@ pub(crate) fn parse_key(value: &str, value_span: Span) -> KeySignature {
         compact_accidentals_ignored,
         tonic_trailing_junk_ignored,
         properties,
+    }
+}
+
+/// The keys spelled without a tonic (ABC 2.1 §3.1.14).
+fn parse_named_key(token: &str) -> Option<KeyMode> {
+    match token {
+        "HP" => Some(KeyMode::HighlandPipes),
+        "Hp" => Some(KeyMode::HighlandPipesMarked),
+        token if token.eq_ignore_ascii_case("none") => Some(KeyMode::None),
+        _ => None,
     }
 }
 

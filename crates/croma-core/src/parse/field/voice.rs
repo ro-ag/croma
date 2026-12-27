@@ -1,6 +1,8 @@
 //! Voice (`V:`) and score (`%%score`/`I:score`) directive field parsing.
 
-use super::misc::{is_escaped, split_first_word, trim_quoted_value_span, trim_value_span};
+use super::misc::{
+    is_escaped, on_one_line, split_first_word, trim_quoted_value_span, trim_value_span,
+};
 use super::*;
 use crate::diagnostic::Span;
 
@@ -26,9 +28,47 @@ pub(super) fn upsert_voice_definition(
         .iter_mut()
         .find(|existing| existing.value.id.value == voice.value.id.value)
     {
-        *existing = voice;
+        // ABC 2.1 §7.1 lets a voice be described over several `V:` lines: a
+        // later line adds to the earlier ones, and wins where both set a value.
+        let earlier = std::mem::replace(existing, voice);
+        // What stands between the two lines (`%%MIDI`) belongs to the voice too.
+        existing.span = earlier.span;
+        inherit_voice_definition(&mut existing.value, earlier.value);
     } else {
         voices.push(voice);
+    }
+}
+
+fn inherit_voice_definition(voice: &mut VoiceDefinition, earlier: VoiceDefinition) {
+    let properties = &mut voice.parsed_properties;
+    let inherited = earlier.parsed_properties;
+    // `nm=` is another spelling of `name=`, and `snm=` of `subname=`.
+    if properties.name.is_none() && properties.nm.is_none() {
+        properties.name = inherited.name;
+        properties.nm = inherited.nm;
+    }
+    if properties.subname.is_none() && properties.snm.is_none() {
+        properties.subname = inherited.subname;
+        properties.snm = inherited.snm;
+    }
+    properties.clef = properties.clef.take().or(inherited.clef);
+    properties.stem = properties.stem.take().or(inherited.stem);
+    properties.octave = properties.octave.take().or(inherited.octave);
+    properties.transpose = properties.transpose.take().or(inherited.transpose);
+    properties.middle = properties.middle.take().or(inherited.middle);
+    let mut other = inherited.other;
+    other.retain(|old| {
+        !properties
+            .other
+            .iter()
+            .any(|new| new.key.value == old.key.value)
+    });
+    other.append(&mut properties.other);
+    properties.other = other;
+    if voice.properties.value.is_empty() {
+        voice.properties = earlier.properties;
+    } else if !earlier.properties.value.is_empty() {
+        voice.properties.value = format!("{} {}", earlier.properties.value, voice.properties.value);
     }
 }
 
@@ -78,7 +118,7 @@ pub(super) fn parse_voice_properties(properties: &Spanned<String>) -> VoicePrope
 /// Whether a bare (no `=`) token names a clef shorthand, e.g. `treble`, `bass`,
 /// `alto`, `tenor`, `perc`, or `none`, optionally with a `±8`/`±15` octave
 /// suffix (`treble+8`, `bass-15`). The input is already lowercased.
-fn is_bare_clef_shorthand(token: &str) -> bool {
+pub(crate) fn is_bare_clef_shorthand(token: &str) -> bool {
     const CLEF_NAMES: [&str; 6] = ["treble", "alto", "tenor", "bass", "perc", "none"];
     CLEF_NAMES.iter().any(|name| token.starts_with(name))
 }
@@ -124,7 +164,13 @@ fn voice_property_tokens(value: &str, offset: usize) -> Vec<VoiceProperty> {
             let key = trim_value_span(&token[..eq_offset], offset + start);
             let value_start = start + eq_offset + 1;
             let raw_value = &value[value_start..index];
-            let parsed_value = trim_quoted_value_span(raw_value, offset + value_start);
+            // A name is a text string (ABC 2.1 §8.2), whose own escapes are undone
+            // when it is decoded.
+            let is_name = matches!(
+                key.value.to_ascii_lowercase().as_str(),
+                "name" | "nm" | "subname" | "snm" | "sname"
+            );
+            let parsed_value = trim_quoted_value_span(raw_value, offset + value_start, !is_name);
             properties.push(VoiceProperty {
                 key,
                 value: parsed_value,
@@ -181,7 +227,9 @@ pub(crate) fn parse_score_directive(value: Spanned<String>) -> ScoreDirective {
                     let Some(ch) = value.value[index..].chars().next() else {
                         break;
                     };
-                    if ch.is_whitespace() || matches!(ch, '(' | ')' | '[' | ']' | '{' | '}' | '|') {
+                    if ch.is_whitespace()
+                        || matches!(ch, '(' | ')' | '[' | ']' | '{' | '}' | '|' | ',' | '*')
+                    {
                         break;
                     }
                     index += ch.len_utf8();
@@ -194,5 +242,8 @@ pub(crate) fn parse_score_directive(value: Spanned<String>) -> ScoreDirective {
             kind,
         });
     }
-    ScoreDirective { value, tokens }
+    ScoreDirective {
+        value: Spanned::new(on_one_line(&value.value), value.span),
+        tokens,
+    }
 }

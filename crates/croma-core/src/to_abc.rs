@@ -12,7 +12,10 @@ use crate::model::{
 // (`lower::voice::voice_octave_shift`). Stored pitches already carry it, so the
 // writer SUBTRACTS it to recover the written octave (the re-parse re-applies
 // the echoed modifiers).
+use crate::lower::key_field_properties;
+use crate::lower::merge_voice_properties;
 use crate::lower::voice::{clef_octave_shift, voice_octave_param, voice_octave_shift};
+use crate::model::VoicePropertiesModel;
 use crate::{Accidental, BarlineKind, Pitch, Rational, RestVisibility, Score, TimedEventKind};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -27,7 +30,7 @@ pub struct AbcWriteOptions {
 /// One entry per compact carrier code the writer can emit, in the order the
 /// legend lists them. Only codes that actually occur in the produced ABC are
 /// included in the emitted legend (see [`used_carrier_codes`]).
-pub(crate) const LEGEND_LINES: [(&str, &str); 8] = [
+pub(crate) const LEGEND_LINES: [(&str, &str); 23] = [
     (
         "dp",
         "[I:cr dp=<a|b>]                  direction placement (above/below)",
@@ -51,30 +54,83 @@ pub(crate) const LEGEND_LINES: [(&str, &str); 8] = [
         "[I:cr ec t=<s|d> l=<l|r> n=\"…\"]  repeat-ending close",
     ),
     ("mf", "[I:cr mf]                        MusicXML <forward>"),
+    (
+        "in",
+        "%%cr in id=\"…\" name=\"…\" …       instrument of the part, with its MIDI settings",
+    ),
+    (
+        "ni",
+        "[I:cr ni id=\"…\"]                instrument of the next note",
+    ),
+    (
+        "ld",
+        "[I:cr ld verse=<n> text=\"…\"]     another syllable on the same note",
+    ),
+    (
+        "tp",
+        "[I:cr tp role=… text=… bpm=…]    tempo whose text Q: cannot hold",
+    ),
+    (
+        "st",
+        "[I:cr st bpm=… beat-n=… beat-d=…] playback tempo, not printed",
+    ),
+    (
+        "ik",
+        "[I:cr ik fifths=<n>]             key this voice starts with",
+    ),
+    (
+        "im",
+        "[I:cr im display=\"…\"]           meter this voice starts with",
+    ),
+    (
+        "ts",
+        "[I:cr ts symbol=<common|cut>]    time signature printed as a symbol",
+    ),
+    (
+        "sb",
+        "[I:cr sb n=<n> d=<d>]            MusicXML <backup> before a voice",
+    ),
+    (
+        "tu",
+        "[I:cr tu id=… actual=… normal=… role=…] tuplet outside 2 to 9",
+    ),
+    (
+        "ag",
+        "[I:cr ag]                        grace notes after the note",
+    ),
+    (
+        "cc",
+        "[I:cr cc clef=\"…\" back-n=… …]    clef change inside a note",
+    ),
+    ("bs", "[I:cr bs style=dashed]           dashed bar line"),
+    (
+        "mn",
+        "[I:cr mn n=<number>]             printed measure number",
+    ),
+    (
+        "xs",
+        "[I:cr xs pair=<n> role=<start|stop>] slur between two voices",
+    ),
 ];
 
-/// Scans already-emitted ABC for `[I:cr <code>` carriers and returns the
+/// Scans already-emitted ABC for `cr <code>` carriers and returns the
 /// codes actually used, in registry (`LEGEND_LINES`) order. Detecting from
 /// the produced text (rather than re-deriving from the score model) keeps
 /// the legend honest about what the writer actually emitted.
 fn used_carrier_codes(abc: &str) -> Vec<&'static str> {
-    const NEEDLE: &str = "[I:cr ";
+    // Inline, and at the start of a line as a field or a directive.
+    const OPENINGS: [&str; 3] = ["[I:cr ", "\nI:cr ", "\n%%cr "];
     let mut found = [false; LEGEND_LINES.len()];
-    let mut search_from = 0;
-    while let Some(relative) = abc[search_from..].find(NEEDLE) {
-        let start = search_from + relative + NEEDLE.len();
-        let rest = &abc[start..];
-        let end = rest.find([']', ' ', '=']).unwrap_or(rest.len());
-        let code = &rest[..end];
-        if let Some(index) = LEGEND_LINES
-            .iter()
-            .position(|(registered, _)| *registered == code)
-        {
-            found[index] = true;
+    for opening in OPENINGS {
+        for rest in abc.split(opening).skip(1) {
+            let end = rest.find([']', ' ', '=', '\n']).unwrap_or(rest.len());
+            if let Some(index) = LEGEND_LINES
+                .iter()
+                .position(|(registered, _)| *registered == &rest[..end])
+            {
+                found[index] = true;
+            }
         }
-        // Advance past the needle even when no code matched, so a
-        // pathological input can't loop forever re-finding the same spot.
-        search_from = start;
     }
     LEGEND_LINES
         .iter()
@@ -190,7 +246,7 @@ fn tempo_display(tempo: &crate::model::TempoModel) -> String {
 fn sound_tempo_instruction(tempo: &TempoModel) -> Option<String> {
     let beat = tempo.beat?;
     let mut out = format!(
-        "croma-sound-tempo bpm={} beat-n={} beat-d={}",
+        "cr st bpm={} beat-n={} beat-d={}",
         beat.bpm, beat.beat_numerator, beat.beat_denominator
     );
     if let Some(text) = &tempo.text {
@@ -211,7 +267,7 @@ fn tempo_instruction(tempo: &TempoModel) -> Option<String> {
         TempoBeatRole::PrintedMetronome => "printed",
         TempoBeatRole::PlaybackSoundOnly => "sound",
     };
-    let mut out = format!("croma-tempo role={role}");
+    let mut out = format!("cr tp role={role}");
     if let Some(text) = &tempo.text {
         if needs_hex_inline_carrier(text) {
             out.push_str(&format!(" text-hex={}", crate::hex::encode_hex_utf8(text)));
@@ -267,7 +323,7 @@ fn lyric_extend_instruction(verse: u32) -> String {
 }
 
 fn lyric_duplicate_instruction(lyric: &AlignedLyric) -> String {
-    let mut out = format!("croma-lyric-duplicate verse={}", lyric.verse);
+    let mut out = format!("cr ld verse={}", lyric.verse);
     if needs_hex_inline_carrier(&lyric.text) {
         out.push_str(&format!(
             " text-hex={}",
@@ -304,7 +360,7 @@ fn time_symbol_instruction(meter: &MeterModel) -> Option<String> {
     {
         return None;
     }
-    Some(format!("croma-time-symbol symbol={symbol}"))
+    Some(format!("cr ts symbol={symbol}"))
 }
 
 fn musicxml_forward_instruction() -> &'static str {
@@ -312,10 +368,7 @@ fn musicxml_forward_instruction() -> &'static str {
 }
 
 fn musicxml_sequence_backup_instruction(duration: Fraction) -> String {
-    format!(
-        "croma-musicxml-sequence-backup n={} d={}",
-        duration.numerator, duration.denominator
-    )
+    format!("cr sb n={} d={}", duration.numerator, duration.denominator)
 }
 
 fn abc_tuplet_actual_supported(actual_notes: u32) -> bool {
@@ -329,18 +382,18 @@ fn musicxml_tuplet_instruction(tuplet: TupletAttachment) -> String {
         TupletRole::Stop => "stop",
     };
     format!(
-        "croma-musicxml-tuplet id={} actual={} normal={} role={}",
+        "cr tu id={} actual={} normal={} role={}",
         tuplet.pair_id, tuplet.actual_notes, tuplet.normal_notes, role
     )
 }
 
 fn musicxml_after_grace_instruction() -> &'static str {
-    "croma-after-grace"
+    "cr ag"
 }
 
 fn clef_cursor_instruction(clef: &ClefChangeModel) -> Option<String> {
     let cursor_back = clef.musicxml_cursor_back?;
-    let mut out = String::from("croma-clef-cursor");
+    let mut out = String::from("cr cc");
     if needs_hex_inline_carrier(&clef.clef.text) {
         out.push_str(&format!(
             " clef-hex={}",
@@ -379,7 +432,7 @@ fn inline_clef_field_text(clef: &ClefChangeModel) -> Option<&str> {
 
 fn barline_style_instruction(kind: BarlineKind) -> Option<&'static str> {
     match kind {
-        BarlineKind::Dashed => Some("croma-barline-style style=dashed"),
+        BarlineKind::Dashed => Some("cr bs style=dashed"),
         _ => None,
     }
 }
@@ -389,7 +442,7 @@ fn xvoice_slur_instruction(pair: u32, role: SlurRole) -> String {
         SlurRole::Start => "start",
         SlurRole::Stop => "stop",
     };
-    format!("croma-xvoice-slur pair={pair} role={role}")
+    format!("cr xs pair={pair} role={role}")
 }
 
 /// One end of a cross-voice slur to project onto a specific event: which
@@ -407,11 +460,10 @@ type XvoiceSlurMap = std::collections::HashMap<(usize, usize), Vec<XvoiceSlurEmi
 /// Locate slur ends that ABC `(`/`)` cannot express because they do not pair
 /// within their own `V:` stream — a slur reaching into or out of another voice.
 ///
-/// Each voice's own slurs pair by the same LIFO stack the lowering uses, so a
-/// voice whose slurs balance (the overwhelming majority, and every pure-ABC
-/// score) yields nothing and the normal `(`/`)` projection is left untouched.
-/// What stays unmatched is a *dangling* end: a stop popped on an empty stack or
-/// a start never closed. Those are the ends ABC drops today — projecting only
+/// Each voice's own slurs pair by their `pair_id`, so a voice whose slurs balance
+/// (the overwhelming majority, and every pure-ABC score) yields nothing and the
+/// normal `(`/`)` projection is left untouched. What stays unmatched is a
+/// *dangling* end: a stop whose start is not in the voice or a start never closed. Those are the ends ABC drops today — projecting only
 /// per-note slur types, the round-trip just needs each dangling end to keep its
 /// type, so each is re-paired (a dangling stop with a dangling start sharing the
 /// source `<slur number>`/`pair_id`) and carried. Whichever start pairs with
@@ -437,7 +489,7 @@ fn detect_cross_voice_slurs(score: &Score) -> XvoiceSlurMap {
     {
         let mut open: Vec<Dangler> = Vec::new();
         for (event, timed) in voice_model.events.iter().enumerate() {
-            for (slur_index, slur) in timed.attachments.slurs.iter().enumerate() {
+            for (slur_index, slur) in event_slurs(timed).iter().enumerate() {
                 let dangler = Dangler {
                     voice,
                     event,
@@ -448,8 +500,13 @@ fn detect_cross_voice_slurs(score: &Score) -> XvoiceSlurMap {
                 match slur.role {
                     SlurRole::Start => open.push(dangler),
                     SlurRole::Stop => {
-                        if open.pop().is_none() {
-                            dangling_stops.push(dangler);
+                        // By identity, not nesting: a slur that leaves the voice
+                        // may start inside one that stays in it.
+                        match open.iter().rposition(|start| start.pair_id == slur.pair_id) {
+                            Some(start) => {
+                                open.remove(start);
+                            }
+                            None => dangling_stops.push(dangler),
                         }
                     }
                 }
@@ -503,6 +560,25 @@ fn detect_cross_voice_slurs(score: &Score) -> XvoiceSlurMap {
         }
     }
     map
+}
+
+/// The slurs of an event. Those of a chord can be recorded on the event, on its
+/// members, or (redundantly) on both; each is here once.
+fn event_slurs(event: &crate::model::TimedEvent) -> Vec<crate::model::SlurAttachment> {
+    let mut slurs = event.attachments.slurs.clone();
+    if let TimedEventKind::Chord(chord) = &event.kind {
+        for slur in chord
+            .members
+            .iter()
+            .flat_map(|member| &member.attachments.slurs)
+        {
+            if !(slurs.iter()).any(|other| other.pair_id == slur.pair_id && other.role == slur.role)
+            {
+                slurs.push(*slur);
+            }
+        }
+    }
+    slurs
 }
 
 /// The inline carrier(s) for an event's cross-voice slur ends, emitted in place
@@ -562,7 +638,7 @@ fn ending_number_value(parts: &[crate::model::RepeatEndingPartModel]) -> Option<
 }
 
 fn initial_key_instruction(key: &KeySignatureModel) -> String {
-    let mut out = format!("croma-initial-key fifths={}", key.fifths);
+    let mut out = format!("cr ik fifths={}", key.fifths);
     if !key.explicit_accidentals.is_empty() {
         let accidentals = key
             .explicit_accidentals
@@ -588,10 +664,7 @@ fn initial_key_carrier(score: &Score, key: &KeySignatureModel) -> Option<String>
 }
 
 fn initial_meter_instruction(meter: &MeterModel) -> String {
-    let mut out = format!(
-        "croma-initial-meter display=\"{}\"",
-        abc_carrier_quoted(&meter.display)
-    );
+    let mut out = format!("cr im display=\"{}\"", abc_carrier_quoted(&meter.display));
     if let Some(symbol) = meter.time_symbol.as_deref()
         && matches!(symbol, "common" | "cut")
     {
@@ -613,13 +686,16 @@ fn initial_meter_carrier(score: &Score, meter: &MeterModel) -> Option<String> {
 }
 
 fn measure_number_instruction(display_number: &str) -> String {
-    let mut out = "croma-measure-number".to_owned();
+    let mut out = "cr mn".to_owned();
     if needs_hex_inline_carrier(display_number) {
         out.push_str(&format!(
             " n-hex={}",
             crate::hex::encode_hex_utf8(display_number)
         ));
-    } else if display_number.chars().any(char::is_whitespace) {
+    } else if display_number.starts_with('"')
+        || display_number.is_empty()
+        || display_number.chars().any(char::is_whitespace)
+    {
         out.push_str(&format!(" n=\"{}\"", abc_carrier_quoted(display_number)));
     } else {
         out.push_str(&format!(" n={display_number}"));
@@ -663,7 +739,12 @@ fn unit_length(score: &Score) -> Rational {
 }
 
 fn tempo_field(score: &Score) -> Option<String> {
-    let tempo = score.metadata.tempo_model.as_ref()?;
+    let Some(tempo) = score.metadata.tempo_model.as_ref() else {
+        // `Q:` text that is no tempo (`Q:Allegro`) has no model; keep it as it is.
+        let raw = score.metadata.tempo.as_ref()?;
+        let raw = raw.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        return (!raw.is_empty()).then_some(raw);
+    };
     if tempo.beat_role == TempoBeatRole::PlaybackSoundOnly || tempo_needs_instruction(tempo) {
         return None;
     }
@@ -673,7 +754,10 @@ fn tempo_field(score: &Score) -> Option<String> {
 
 fn initial_tempo_instruction(score: &Score) -> Option<String> {
     let tempo = score.metadata.tempo_model.as_ref()?;
-    if tempo.beat_role == TempoBeatRole::PlaybackSoundOnly || !tempo_needs_instruction(tempo) {
+    if tempo.beat_role == TempoBeatRole::PlaybackSoundOnly {
+        return sound_tempo_instruction(tempo);
+    }
+    if !tempo_needs_instruction(tempo) {
         return None;
     }
     tempo_instruction(tempo)
@@ -684,7 +768,7 @@ fn write_body(score: &Score, unit: Rational) -> String {
     let single = score.parts.len() == 1
         && score.parts[0].voices.len() == 1
         && score.parts[0].voices[0].id.value == "1"
-        && score.parts[0].voices[0].properties == crate::model::VoicePropertiesModel::default();
+        && header_properties(&score.parts[0].voices[0]) == VoicePropertiesModel::default();
     let xvoice = detect_cross_voice_slurs(score);
     let mut body = String::new();
     let mut voice_global_index = 0usize;
@@ -713,18 +797,57 @@ fn write_body(score: &Score, unit: Rational) -> String {
             {
                 body.push_str(&format!("[I:{instruction}] "));
             }
-            body.push_str(&write_voice(voice, unit, voice_global_index, &xvoice));
+            let music = write_voice(voice, unit, voice_global_index, &xvoice);
+            // A section label that needs a line of its own is one only at its start.
+            if music.starts_with("P:") && body.ends_with(' ') {
+                body.pop();
+                body.push('\n');
+            }
+            body.push_str(&music);
             voice_global_index += 1;
         }
     }
     body
 }
 
+/// The properties a voice's `V:` line states: those the voice starts with. A clef
+/// or octave change further on is written where it happens. The rest has no
+/// place of its own in the music, so a later value stands in for a missing one.
+fn header_properties(voice: &crate::model::Voice) -> VoicePropertiesModel {
+    let initial = &voice.initial_properties;
+    let last = &voice.properties;
+    let has_initial = *initial != VoicePropertiesModel::default();
+    let changes_clef = voice.events.iter().any(|event| match &event.kind {
+        TimedEventKind::ClefChange(_) => true,
+        TimedEventKind::KeyChange(key) => {
+            key_field_properties(&key.display) != VoicePropertiesModel::default()
+        }
+        _ => false,
+    });
+    // A score built without `initial_properties` has only the one set.
+    let start = if has_initial || changes_clef {
+        initial
+    } else {
+        last
+    };
+    VoicePropertiesModel {
+        name: initial.name.clone().or_else(|| last.name.clone()),
+        nm: initial.nm.clone().or_else(|| last.nm.clone()),
+        subname: initial.subname.clone().or_else(|| last.subname.clone()),
+        snm: initial.snm.clone().or_else(|| last.snm.clone()),
+        stem: initial.stem.or(last.stem),
+        transpose: last.transpose.clone(),
+        clef: start.clef.clone(),
+        octave: start.octave.clone(),
+        middle: start.middle.clone(),
+    }
+}
+
 /// The `V:` header line for a voice: id plus its retained properties in a
 /// fixed canonical order, each echoing the model field under its parser key.
 fn voice_header_line(voice: &crate::model::Voice) -> String {
     use crate::model::StemDirectionModel;
-    let p = &voice.properties;
+    let p = &header_properties(voice);
     let mut s = format!("V:{}", voice.id.value);
     for (key, value) in [
         ("name", &p.name),
@@ -733,7 +856,7 @@ fn voice_header_line(voice: &crate::model::Voice) -> String {
         ("snm", &p.snm),
     ] {
         if let Some(text) = value {
-            s.push_str(&format!(" {key}=\"{}\"", abc_carrier_quoted(&text.text)));
+            s.push_str(&format!(" {key}=\"{}\"", voice_name_quoted(&text.text)));
         }
     }
     if let Some(clef) = &p.clef {
@@ -804,7 +927,7 @@ fn musicxml_instrument_directive_lines(part: &crate::model::Part) -> String {
         if instrument.id.trim().is_empty() {
             continue;
         }
-        s.push_str("%%croma-musicxml-instrument");
+        s.push_str("%%cr in");
         s.push_str(&format!(
             " id=\"{}\"",
             abc_carrier_quoted(instrument.id.as_str())
@@ -851,6 +974,15 @@ fn abc_carrier_quoted(text: &str) -> String {
         .replace('"', "\\\"")
 }
 
+/// Quote a voice name for its `V:` line. A name is an ABC 2.1 §8.2 text string.
+fn voice_name_quoted(text: &str) -> String {
+    let line = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>();
+    crate::text::encode_text_string(&line, true)
+}
+
 /// A pitch moved back to its written octave for emission. Saturating, like
 /// the lowering-side addition, so a boundary-saturated stored octave cannot
 /// overflow back out of i8.
@@ -868,19 +1000,11 @@ fn write_voice(
     xvoice: &XvoiceSlurMap,
 ) -> String {
     let mut out = String::new();
-    let shift = voice_octave_shift(&voice.properties);
-    // Every pitch below is written for THIS one shift, so a mid-tune clef change
-    // to a clef with a different `±8`/`±15` component must not move the shift when
-    // the ABC is re-read. `octave=` on the same inline field cancels the
-    // difference; `effective_octave_param` tracks what is currently in force so a
-    // change that needs no compensation emits a bare `clef=`.
-    let baseline_clef_shift = voice
-        .properties
-        .clef
-        .as_ref()
-        .map_or(0, |clef| i32::from(clef_octave_shift(clef.text.as_str())));
-    let baseline_octave_param = voice_octave_param(&voice.properties);
-    let mut effective_octave_param = baseline_octave_param;
+    // What a reader of the ABC written so far has in force. Stored pitches are
+    // the sounding ones, so each is written for the shift at that point; the
+    // fields below that carry clef or octave modifiers move it.
+    let mut in_force = header_properties(voice);
+    let mut shift = voice_octave_shift(&in_force);
     // Overlay segments (`&`) grouped by the measure they belong to; spliced
     // before that measure's closing barline, in segment order.
     let mut overlays: std::collections::BTreeMap<u32, Vec<&crate::model::OverlaySegment>> =
@@ -966,7 +1090,11 @@ fn write_voice(
         }
         // A barline that is not the very first event of its measure closes it
         // (even a barline-only measure: `| & ... |`); flush overlays before it.
-        if measure_event_seen
+        let is_last_of_measure = voice
+            .events
+            .get(idx + 1)
+            .is_none_or(|next| next.measure.index != m);
+        if (measure_event_seen || is_last_of_measure)
             && matches!(event.kind, TimedEventKind::Barline(_))
             && let Some(segments) = overlays.remove(&m)
         {
@@ -986,57 +1114,57 @@ fn write_voice(
             .get(&(voice_global_index, idx))
             .map_or(&[], Vec::as_slice);
         out.push_str(&xvoice_slur_prefix(xvoice_emits));
-        let stripped_attachments;
-        let attachments: &EventAttachments = if xvoice_emits.is_empty() {
+        let own_attachments;
+        let attachments: &EventAttachments = if let TimedEventKind::Chord(chord) = &event.kind {
+            // What stands before or after the chord as a whole. Ties are not merged:
+            // a tie binds a specific member (`[dg-]` ties only g), so each is
+            // emitted inline after its member.
+            let mut merged = event.attachments.clone();
+            merged.ties.clear();
+            merged.slurs = event_slurs(event);
+            // A carrier cannot stand inside the brackets, so a decoration that needs
+            // one (for its placement) goes before them.
+            for member in chord.members.iter().skip(1) {
+                for decoration in &member.attachments.decorations {
+                    if decoration.placement.is_some()
+                        && !(merged.decorations.iter()).any(|other| other.name == decoration.name)
+                    {
+                        merged.decorations.push(decoration.clone());
+                    }
+                }
+            }
+            own_attachments = strip_xvoice_slurs(&merged, xvoice_emits);
+            &own_attachments
+        } else if xvoice_emits.is_empty() {
             &event.attachments
         } else {
-            stripped_attachments = strip_xvoice_slurs(&event.attachments, xvoice_emits);
-            &stripped_attachments
+            own_attachments = strip_xvoice_slurs(&event.attachments, xvoice_emits);
+            &own_attachments
         };
         match &event.kind {
             TimedEventKind::Note(note) => {
                 let written = shifted(&note.pitch, shift);
-                out.push_str(&event_prefix(attachments));
+                out.push_str(&event_prefix(attachments, shift));
                 out.push_str(note_accidental(
                     note.written_accidental.as_ref().map(|m| m.kind),
                 ));
                 out.push_str(&pitch_str(&written));
                 out.push_str(&length_str(notated_duration(event.duration, tuplet), unit));
-                out.push_str(&event_suffix(attachments));
+                out.push_str(&event_suffix(attachments, shift));
                 out.push(' ');
             }
             TimedEventKind::Rest(rest) => {
-                out.push_str(&event_prefix(attachments));
+                out.push_str(&event_prefix(attachments, shift));
                 out.push(match rest.visibility {
                     RestVisibility::Visible => 'z',
                     RestVisibility::Invisible => 'x',
                 });
                 out.push_str(&length_str(notated_duration(event.duration, tuplet), unit));
-                out.push_str(&event_suffix(attachments));
+                out.push_str(&event_suffix(attachments, shift));
                 out.push(' ');
             }
             TimedEventKind::Chord(chord) => {
-                // Slurs can be recorded on the chord event, on individual
-                // members, or (redundantly) on both. Merge them, deduping by
-                // (pair_id, role), so `(`/`)` are emitted exactly once per
-                // distinct slur. Ties are NOT merged: a tie binds a specific
-                // member (`[dg-]` ties only g), so each is emitted inline after
-                // its member. A whole-chord tie (`[CE]2-`) also records ties on
-                // every member, so inline emission reproduces its sound exactly.
-                let mut merged = attachments.clone();
-                merged.ties.clear();
-                for member in &chord.members {
-                    for slur in &member.attachments.slurs {
-                        if !merged
-                            .slurs
-                            .iter()
-                            .any(|x| x.pair_id == slur.pair_id && x.role == slur.role)
-                        {
-                            merged.slurs.push(*slur);
-                        }
-                    }
-                }
-                out.push_str(&event_prefix(&merged));
+                out.push_str(&event_prefix(attachments, shift));
                 // Per-member lengths; factor out a shared length to the outer
                 // `[...]L` form when every member matches (e.g. `[CEG]2`), else
                 // emit each member's own length (e.g. `[d3f]`).
@@ -1052,7 +1180,8 @@ fn write_voice(
                     let written = shifted(&member.pitch, shift);
                     out.push_str(&chord_member_prefix(
                         &member.attachments,
-                        (member_index == 0).then_some(&merged),
+                        attachments,
+                        member_index == 0,
                     ));
                     out.push_str(note_accidental(
                         member.written_accidental.as_ref().map(|m| m.kind),
@@ -1061,20 +1190,13 @@ fn write_voice(
                     if !uniform {
                         out.push_str(len);
                     }
-                    if member
-                        .attachments
-                        .ties
-                        .iter()
-                        .any(|t| t.role == TieRole::Start)
-                    {
-                        out.push('-');
-                    }
+                    out.push_str(tie_start_str(&member.attachments));
                 }
                 out.push(']');
                 if let Some(len) = lengths.first().filter(|_| uniform) {
                     out.push_str(len);
                 }
-                out.push_str(&event_suffix(&merged));
+                out.push_str(&event_suffix(attachments, shift));
                 out.push(' ');
             }
             TimedEventKind::Barline(b) => {
@@ -1097,9 +1219,9 @@ fn write_voice(
                 }
             }
             TimedEventKind::Spacer => {
-                out.push_str(&event_prefix(attachments));
+                out.push_str(&event_prefix(attachments, shift));
                 out.push('y');
-                out.push_str(&event_suffix(attachments));
+                out.push_str(&event_suffix(attachments, shift));
                 out.push(' ');
             }
             // Mid-tune changes re-emit inline; `display` is the verbatim
@@ -1111,6 +1233,8 @@ fn write_voice(
                     out.push_str(&format!("[I:{}] ", key_restatement_instruction()));
                 }
                 out.push_str(&format!("[K:{}] ", key.display));
+                merge_voice_properties(&mut in_force, key_field_properties(&key.display));
+                shift = voice_octave_shift(&in_force);
             }
             TimedEventKind::MeterChange(meter) => {
                 if let Some(instruction) = time_symbol_instruction(meter) {
@@ -1132,17 +1256,26 @@ fn write_voice(
                     // MusicXML reader reconstructs, which never has cursor
                     // metadata) is an ordinary ABC inline clef field. Without this
                     // the event emitted nothing at all and the change was lost.
-                    let required = baseline_octave_param + baseline_clef_shift
-                        - i32::from(clef_octave_shift(text));
-                    if required == effective_octave_param {
-                        out.push_str(&format!("[K:clef={text}] "));
-                    } else if (-9..=9).contains(&required) {
-                        out.push_str(&format!("[K:clef={text} octave={required}] "));
-                        effective_octave_param = required;
-                    }
-                    // A compensation outside the parser's ±9 `octave=` clamp cannot
-                    // be written, so the change stays unexpressed rather than
-                    // shifting every following pitch by an octave.
+                    //
+                    // A clef with another `±8`/`±15` part would move the octave of
+                    // every pitch after it, so `octave=` on the same field cancels
+                    // that. Where no `octave=` can (the reader clamps it to ±9),
+                    // the pitches after it are written for the new shift instead.
+                    let current_clef_shift = in_force
+                        .clef
+                        .as_ref()
+                        .map_or(0, |clef| i32::from(clef_octave_shift(&clef.text)));
+                    let current_octave = voice_octave_param(&in_force);
+                    let required =
+                        current_octave + current_clef_shift - i32::from(clef_octave_shift(text));
+                    let field = if required == current_octave || !(-9..=9).contains(&required) {
+                        format!("clef={text}")
+                    } else {
+                        format!("clef={text} octave={required}")
+                    };
+                    out.push_str(&format!("[K:{field}] "));
+                    merge_voice_properties(&mut in_force, key_field_properties(&field));
+                    shift = voice_octave_shift(&in_force);
                 }
             }
             TimedEventKind::TempoChange(tempo) => {
@@ -1313,7 +1446,7 @@ fn multiply_tuplet_scale(slot: &mut Option<TupletScale>, actual: u32, normal: u3
 /// §4.11/§4.20). So grace comes first, then the event's own slur-opens, quoted
 /// text, and decorations, which therefore bind to the main note head:
 /// `{gf}("Gm"!trill!note`.
-fn event_prefix(attachments: &crate::EventAttachments) -> String {
+fn event_prefix(attachments: &crate::EventAttachments, shift: i8) -> String {
     use crate::model::SlurRole;
     let mut out = String::new();
     // Grace groups FIRST: the canonical order is `({gf}("F"!deco!note`. The
@@ -1324,18 +1457,14 @@ fn event_prefix(attachments: &crate::EventAttachments) -> String {
         // its `(` opens before the group (`({gf}` ...).
         for slur in &grace.slurs {
             if slur.role == SlurRole::Start {
-                out.push('(');
+                out.push_str(slur_str(slur));
             }
         }
-        // Grace pitches are stored UNSHIFTED by lowering (the voice octave
-        // shift applies only to main notes and chord members), so they emit
-        // as stored — shifting them here would drift one octave per
-        // round-trip in `clef=±8`/`octave=`/`middle=` voices.
-        out.push_str(&grace_str(grace));
+        out.push_str(&grace_str(grace, shift));
     }
     if let Some(instrument) = &attachments.instrument {
         out.push_str(&format!(
-            "[I:croma-note-instrument id=\"{}\"]",
+            "[I:cr ni id=\"{}\"]",
             abc_carrier_quoted(instrument.id.as_str())
         ));
     }
@@ -1384,7 +1513,7 @@ fn event_prefix(attachments: &crate::EventAttachments) -> String {
     // order stays canonical.
     for slur in &attachments.slurs {
         if slur.role == SlurRole::Start {
-            out.push('(');
+            out.push_str(slur_str(slur));
         }
     }
     // Quoted strings: chord symbols (`"Gm"`) and annotations (`"^text"`). The
@@ -1395,7 +1524,7 @@ fn event_prefix(attachments: &crate::EventAttachments) -> String {
         if let Some(instruction) = harmony_text_instruction(&chord_symbol.musicxml_harmony_text) {
             out.push_str(&format!("[I:{instruction}]"));
         }
-        out.push_str(&quoted_str(&chord_symbol.text));
+        out.push_str(&chord_symbol_string(&chord_symbol.text));
     }
     // `s:`-aligned chord symbols re-emit INLINE: the exporter routes both
     // through the same <harmony> path (inline ones first, aligned ones after),
@@ -1405,7 +1534,7 @@ fn event_prefix(attachments: &crate::EventAttachments) -> String {
     // as `s:` lines instead (see `symbol_lines`).
     for symbol in &attachments.symbols {
         if symbol.kind == crate::model::AlignedSymbolKind::ChordSymbol {
-            out.push_str(&quoted_str(&symbol.text));
+            out.push_str(&chord_symbol_string(&symbol.text));
         }
     }
     for annotation in &attachments.annotations {
@@ -1423,11 +1552,16 @@ fn event_prefix(attachments: &crate::EventAttachments) -> String {
     out
 }
 
-/// A quoted ABC string. The parser stores quoted text in source-escaped form
-/// (an interior quote is kept as `\"`), so the text re-emits verbatim —
-/// escaping again would corrupt it.
-fn quoted_str(text: &str) -> String {
-    format!("\"{text}\"")
+/// A chord symbol, encoded like an annotation. Text that starts with a placement
+/// sign gets that one as an entity, or it would be read as an annotation.
+fn chord_symbol_string(text: &str) -> String {
+    let encoded = crate::text::encode_text_string(text, true);
+    match encoded.chars().next() {
+        Some(sign @ ('^' | '_' | '<' | '>' | '@')) => {
+            format!("\"&#{};{}\"", u32::from(sign), &encoded[1..])
+        }
+        _ => format!("\"{encoded}\""),
+    }
 }
 
 /// A quoted annotation: an ABC 2.1 §8.2 text string, encoded so the parser
@@ -1641,53 +1775,62 @@ fn decoration_str(name: &str) -> String {
 
 /// Decorations that belong to a specific chord member emit inside `[...]`.
 /// The first member often duplicates the event-level attachment used by whole
-/// chord decorations, so skip names already emitted by the chord prefix.
+/// chord decorations, so skip names already emitted by the chord prefix, which
+/// also has every decoration with a placement.
 fn chord_member_prefix(
     attachments: &crate::EventAttachments,
-    event_attachments: Option<&crate::EventAttachments>,
+    chord: &crate::EventAttachments,
+    first: bool,
 ) -> String {
     let mut out = String::new();
     for decoration in &attachments.decorations {
-        if event_attachments.is_some_and(|event_attachments| {
-            event_attachments
-                .decorations
-                .iter()
-                .any(|event_decoration| event_decoration.name == decoration.name)
-        }) {
+        if (first || decoration.placement.is_some())
+            && (chord.decorations.iter()).any(|other| other.name == decoration.name)
+        {
             continue;
-        }
-        if let Some(placement) = decoration.placement {
-            out.push_str(&format!(
-                "[I:{}]",
-                direction_placement_instruction(placement)
-            ));
         }
         out.push_str(&decoration_str(&decoration.name));
     }
     out
 }
 
+/// The tie marker after a note that starts a tie, dotted (`.-`) or solid.
+fn tie_start_str(attachments: &crate::EventAttachments) -> &'static str {
+    match attachments.ties.iter().find(|t| t.role == TieRole::Start) {
+        Some(tie) if tie.dotted => ".-",
+        Some(_) => "-",
+        None => "",
+    }
+}
+
+/// One end of a slur, dotted (`.(`, `.)`) or solid.
+fn slur_str(slur: &crate::model::SlurAttachment) -> &'static str {
+    match (slur.role, slur.dotted) {
+        (SlurRole::Start, false) => "(",
+        (SlurRole::Start, true) => ".(",
+        (SlurRole::Stop, false) => ")",
+        (SlurRole::Stop, true) => ".)",
+    }
+}
+
 /// Attachments emitted AFTER a note/rest (length suffix already written): the
 /// tie marker, one `)` per slur stop, then any after-grace/trill termination.
-fn event_suffix(attachments: &crate::EventAttachments) -> String {
+fn event_suffix(attachments: &crate::EventAttachments, shift: i8) -> String {
     use crate::model::SlurRole;
-    let mut out = String::new();
-    if attachments.ties.iter().any(|t| t.role == TieRole::Start) {
-        out.push('-');
-    }
+    let mut out = String::from(tie_start_str(attachments));
     for slur in &attachments.slurs {
         if slur.role == SlurRole::Stop {
-            out.push(')');
+            out.push_str(slur_str(slur));
         }
     }
     for grace in &attachments.after_grace_groups {
         for slur in &grace.slurs {
             if slur.role == SlurRole::Start {
-                out.push('(');
+                out.push_str(slur_str(slur));
             }
         }
         out.push_str(&format!("[I:{}]", musicxml_after_grace_instruction()));
-        out.push_str(&grace_str(grace));
+        out.push_str(&grace_str(grace, shift));
     }
     out
 }
@@ -1701,14 +1844,10 @@ fn ending_str(model: &crate::model::RepeatEndingModel) -> String {
         .map(|p| match p {
             Single(n) => n.to_string(),
             Range { start, end } => format!("{start}-{end}"),
-            Text(text) => format!("\"{}\"", escape_abc_quotes(text)),
+            Text(text) => quoted_text_string(text),
         })
         .collect();
     format!("[{}", parts.join(","))
-}
-
-fn escape_abc_quotes(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 /// Canonical ABC text for a barline kind.
@@ -1769,8 +1908,24 @@ fn overlay_str(segment: &crate::model::OverlaySegment, unit: Rational, shift: i8
                 let mut lead = event.attachments.clone();
                 if chord {
                     lead.ties.clear();
+                    for member in &group[1..] {
+                        for slur in &member.attachments.slurs {
+                            if !(lead.slurs.iter())
+                                .any(|x| x.pair_id == slur.pair_id && x.role == slur.role)
+                            {
+                                lead.slurs.push(*slur);
+                            }
+                        }
+                        (lead.after_grace_groups)
+                            .extend(member.attachments.after_grace_groups.iter().cloned());
+                        for decoration in &member.attachments.decorations {
+                            if decoration.placement.is_some() {
+                                lead.decorations.push(decoration.clone());
+                            }
+                        }
+                    }
                 }
-                out.push_str(&event_prefix(&lead));
+                out.push_str(&event_prefix(&lead, shift));
                 let lengths: Vec<String> = group
                     .iter()
                     .map(|e| length_str(notated_duration(e.duration, tuplet), unit))
@@ -1779,7 +1934,7 @@ fn overlay_str(segment: &crate::model::OverlaySegment, unit: Rational, shift: i8
                 if chord {
                     out.push('[');
                 }
-                for (e, len) in group.iter().zip(&lengths) {
+                for (member, (e, len)) in group.iter().zip(&lengths).enumerate() {
                     let TimelineEventKind::Note {
                         step,
                         octave,
@@ -1789,13 +1944,16 @@ fn overlay_str(segment: &crate::model::OverlaySegment, unit: Rational, shift: i8
                     else {
                         continue;
                     };
+                    if member > 0 {
+                        out.push_str(&chord_member_prefix(&e.attachments, &lead, false));
+                    }
                     out.push_str(note_accidental(*accidental));
-                    out.push_str(&pitch_letter_str(*step, *octave - shift));
+                    out.push_str(&pitch_letter_str(*step, octave.saturating_sub(shift)));
                     if !chord || !uniform {
                         out.push_str(len);
                     }
-                    if chord && e.attachments.ties.iter().any(|t| t.role == TieRole::Start) {
-                        out.push('-');
+                    if chord {
+                        out.push_str(tie_start_str(&e.attachments));
                     }
                 }
                 if chord {
@@ -1804,25 +1962,25 @@ fn overlay_str(segment: &crate::model::OverlaySegment, unit: Rational, shift: i8
                         out.push_str(len);
                     }
                 }
-                out.push_str(&event_suffix(&lead));
+                out.push_str(&event_suffix(&lead, shift));
                 out.push(' ');
                 i = end;
                 continue;
             }
             TimelineEventKind::Rest { visibility, .. } => {
-                out.push_str(&event_prefix(&event.attachments));
+                out.push_str(&event_prefix(&event.attachments, shift));
                 out.push(match visibility {
                     RestVisibility::Visible => 'z',
                     RestVisibility::Invisible => 'x',
                 });
                 out.push_str(&length_str(notated_duration(event.duration, tuplet), unit));
-                out.push_str(&event_suffix(&event.attachments));
+                out.push_str(&event_suffix(&event.attachments, shift));
                 out.push(' ');
             }
             TimelineEventKind::Spacer => {
-                out.push_str(&event_prefix(&event.attachments));
+                out.push_str(&event_prefix(&event.attachments, shift));
                 out.push('y');
-                out.push_str(&event_suffix(&event.attachments));
+                out.push_str(&event_suffix(&event.attachments, shift));
                 out.push(' ');
             }
             TimelineEventKind::Barline { kind } => {
@@ -1886,7 +2044,7 @@ fn overlay_tuplet_layout(
             .filter(|e| {
                 matches!(
                     e.kind,
-                    TimelineEventKind::Note { .. } | TimelineEventKind::Rest { .. }
+                    TimelineEventKind::Note { chord: false, .. } | TimelineEventKind::Rest { .. }
                 )
             })
             .count();
@@ -1937,10 +2095,14 @@ fn pitch_letter_str(step: char, octave: i8) -> String {
 
 /// Length suffix for `duration` relative to `unit`: `mult = duration / unit`.
 fn length_str(duration: Rational, unit: Rational) -> String {
-    let mult = Rational::new(
-        duration.numerator.saturating_mul(unit.denominator),
-        duration.denominator.saturating_mul(unit.numerator),
-    );
+    // Reduced before it is narrowed: the products may pass u32 where the ratio
+    // itself does not.
+    let mult = scaled_rational(duration, unit.denominator, unit.numerator).unwrap_or_else(|| {
+        Rational::new(
+            duration.numerator.saturating_mul(unit.denominator),
+            duration.denominator.saturating_mul(unit.numerator),
+        )
+    });
     length_ratio_str(mult)
 }
 
@@ -1978,7 +2140,7 @@ fn length_ratio_str(mult: Rational) -> String {
 
 /// ABC grace group: `{...}` (or `{/...}` for an acciaccatura/slashed group).
 /// Grace-note lengths are relative to the grace base unit via `length_multiplier`.
-fn grace_str(group: &crate::model::GraceGroupAttachment) -> String {
+fn grace_str(group: &crate::model::GraceGroupAttachment, shift: i8) -> String {
     use crate::model::{GraceEventKind, SlurRole};
     let mut out = String::from("{");
     let mut trailing_slur_stops = String::new();
@@ -1988,7 +2150,7 @@ fn grace_str(group: &crate::model::GraceGroupAttachment) -> String {
     for grace in &group.events {
         for slur in &grace.slurs {
             if slur.role == SlurRole::Start {
-                out.push('(');
+                out.push_str(slur_str(slur));
             }
         }
         match &grace.kind {
@@ -1999,10 +2161,13 @@ fn grace_str(group: &crate::model::GraceGroupAttachment) -> String {
                 out.push_str(note_accidental(
                     note.written_accidental.as_ref().map(|m| m.kind),
                 ));
-                out.push_str(&pitch_str(&note.pitch));
+                out.push_str(&pitch_str(&shifted(&note.pitch, shift)));
                 out.push_str(&length_ratio_str(note.length_multiplier));
             }
-            GraceEventKind::Rest(_) => out.push('z'),
+            GraceEventKind::Rest(rest) => out.push(match rest.visibility {
+                RestVisibility::Visible => 'z',
+                RestVisibility::Invisible => 'x',
+            }),
             GraceEventKind::Chord(members) => {
                 out.push('[');
                 for note in members {
@@ -2012,7 +2177,7 @@ fn grace_str(group: &crate::model::GraceGroupAttachment) -> String {
                     out.push_str(note_accidental(
                         note.written_accidental.as_ref().map(|m| m.kind),
                     ));
-                    out.push_str(&pitch_str(&note.pitch));
+                    out.push_str(&pitch_str(&shifted(&note.pitch, shift)));
                     out.push_str(&length_ratio_str(note.length_multiplier));
                 }
                 out.push(']');
@@ -2021,9 +2186,9 @@ fn grace_str(group: &crate::model::GraceGroupAttachment) -> String {
         for slur in &grace.slurs {
             if slur.role == SlurRole::Stop {
                 if slur.span.start >= group.span.end {
-                    trailing_slur_stops.push(')');
+                    trailing_slur_stops.push_str(slur_str(slur));
                 } else {
-                    out.push(')');
+                    out.push_str(slur_str(slur));
                 }
             }
         }

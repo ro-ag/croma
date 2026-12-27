@@ -42,6 +42,8 @@ module.exports = grammar({
     $._directive_tok,
     // A comment `%...` to end of line (line start OR after music on a line).
     $._comment_tok,
+    // The end of the file, where the last line may have no newline.
+    $._eof,
     // Error sentinel so the external scanner cooperates with error recovery.
     $._error_sentinel,
   ],
@@ -51,6 +53,8 @@ module.exports = grammar({
     // file-header item or the leading line of the first tune's header. GLR
     // explores both; the K:-terminated tune that follows resolves it.
     [$._file_header_item, $._header_line],
+    // `["text"` opens a chord or a labelled repeat ending. What follows decides.
+    [$.chord, $.repeat_ending],
   ],
 
   rules: {
@@ -88,8 +92,8 @@ module.exports = grammar({
     // `free_text` and is tolerated.
     _file_header_item: ($) =>
       choice(
-        seq($.stylesheet_directive, $._newline),
-        seq($.comment, $._newline),
+        seq($.stylesheet_directive, $._eol),
+        seq($.comment, $._eol),
         $.field,
         $.free_text,
       ),
@@ -103,15 +107,15 @@ module.exports = grammar({
     _header_line: ($) =>
       choice(
         $.field,
-        seq($.stylesheet_directive, $._newline),
-        seq($.comment, $._newline),
+        seq($.stylesheet_directive, $._eol),
+        seq($.comment, $._eol),
       ),
 
     key_field: ($) =>
       seq(
         alias($._key_field_key_tok, $.field_key),
         optional(alias($._line_text, $.field_value)),
-        $._newline,
+        $._eol,
       ),
 
     // Generic information field line: `LETTER: value`. Covers X:, T:, C:, M:,
@@ -121,7 +125,7 @@ module.exports = grammar({
       seq(
         alias($._field_key_tok, $.field_key),
         optional(alias($._line_text, $.field_value)),
-        $._newline,
+        $._eol,
       ),
 
     // ---- Tune body -------------------------------------------------------
@@ -133,8 +137,8 @@ module.exports = grammar({
         $.symbol_line,
         $.field,
         $.key_field, // mid-tune key change (`K:G` line in the body)
-        seq($.stylesheet_directive, $._newline),
-        seq($.comment, $._newline),
+        seq($.stylesheet_directive, $._eol),
+        seq($.comment, $._eol),
         $.music_line,
       ),
 
@@ -142,14 +146,14 @@ module.exports = grammar({
       seq(
         alias($._lyric_key_tok, $.field_key),
         optional(alias($._line_text, $.field_value)),
-        $._newline,
+        $._eol,
       ),
 
     symbol_line: ($) =>
       seq(
         alias($._symbol_key_tok, $.field_key),
         optional(alias($._line_text, $.field_value)),
-        $._newline,
+        $._eol,
       ),
 
     // A music line: a run of music elements ending in a newline. A `\`
@@ -165,7 +169,7 @@ module.exports = grammar({
           choice($._music_element, seq($.line_continuation, repeat($.field))),
         ),
         optional($.comment),
-        $._newline,
+        $._eol,
       ),
 
     // ---- Music elements --------------------------------------------------
@@ -216,13 +220,17 @@ module.exports = grammar({
     octave: () => token(choice('\'', ',')),
 
     // Length: `2`, `/2`, `3/2`, `//`, `/`. (Numerator? slashes denominator?.)
+    // Wins over the bare digits of a `repeat_ending`, which may go on: `C2-C`.
     length: () =>
       token(
-        choice(
-          /[0-9]+\/[0-9]+/,
-          /[0-9]+\/+/,
-          /\/+[0-9]*/,
-          /[0-9]+/,
+        prec(
+          1,
+          choice(
+            /[0-9]+\/[0-9]+/,
+            /[0-9]+\/+/,
+            /\/+[0-9]*/,
+            /[0-9]+/,
+          ),
         ),
       ),
 
@@ -233,21 +241,24 @@ module.exports = grammar({
     spacer: () => 'y',
 
     chord: ($) =>
-      seq(
-        '[',
-        repeat1(
-          choice(
-            $.note,
-            $.tie,
-            $.slur,
-            $.decoration,
-            $.chord_symbol,
-            $.annotation,
-            $._space,
+      prec.dynamic(
+        1,
+        seq(
+          '[',
+          repeat1(
+            choice(
+              $.note,
+              $.tie,
+              $.slur,
+              $.decoration,
+              $.chord_symbol,
+              $.annotation,
+              $._space,
+            ),
           ),
+          ']',
+          optional($.length),
         ),
-        ']',
-        optional($.length),
       ),
 
     grace_group: ($) =>
@@ -262,13 +273,17 @@ module.exports = grammar({
 
     // Quoted text: chord symbol vs positioned annotation, decided by the first
     // inner char (croma::classify_quoted_text: ^_<>@ → annotation).
-    chord_symbol: () => token(seq('"', optional(/[^"^_<>@\n][^"\n]*/), '"')),
-    annotation: () => token(seq('"', /[\^_<>@][^"\n]*/, '"')),
+    // A backslash escapes the character after it (§8.2), a quote included.
+    chord_symbol: () =>
+      token(
+        seq('"', optional(/([^"\\^_<>@\r\n]|\\[^\r\n])([^"\\\r\n]|\\[^\r\n])*/), '"'),
+      ),
+    annotation: () => token(seq('"', /[\^_<>@]([^"\\\r\n]|\\[^\r\n])*/, '"')),
 
     decoration: () =>
       choice(
-        token(seq('!', /[^!\n|]*/, '!')),
-        token(seq('+', /[^+\n|]*/, '+')),
+        token(seq('!', /[^!\r\n|]*/, '!')),
+        token(seq('+', /[^+\r\n|]*/, '+')),
         // A bare `!` (or `+`) not closing a pair: the deprecated ABC line-break
         // marker (often at end of line, `...|!`) or a dangling delimiter. croma
         // recovers these as malformed; the grammar accepts them so they don't
@@ -299,15 +314,17 @@ module.exports = grammar({
     // Repeat ending: `[1`, `[1,2`, `[1-3`, `["text"`. The bar-glued `|1`
     // shorthand is emitted by the barline token, which stops before a digit, so
     // the digit run is consumed here as a (bar-anchored) ending.
-    repeat_ending: () =>
-      token(
-        choice(
-          seq('[', /[0-9]/, optional(/[0-9,\-]*/)),
-          seq('[', '"', /[^"\n]*/, '"'),
-          // Bar-glued shorthand after a barline (`|1`, `|1,3`, `|1-2`): a digit
-          // optionally followed by a comma/range list.
-          seq(/[0-9]/, optional(/[0-9,\-]*/)),
+    repeat_ending: ($) =>
+      choice(
+        token(
+          choice(
+            seq('[', /[0-9]/, optional(/[0-9,\-]*/)),
+            // Bar-glued shorthand after a barline (`|1`, `|1,3`, `|1-2`): a digit
+            // optionally followed by a comma/range list.
+            seq(/[0-9]/, optional(/[0-9,\-]*/)),
+          ),
         ),
+        seq('[', choice($.chord_symbol, $.annotation)),
       ),
 
     // Barlines: every spelling croma's `barline_kind` recognizes, plus liberal
@@ -336,7 +353,7 @@ module.exports = grammar({
       seq(
         '[',
         alias($._inline_field_key, $.field_key),
-        optional(alias(token.immediate(/[^\]\n]+/), $.field_value)),
+        optional(alias(token.immediate(/[^\]\r\n]+/), $.field_value)),
         ']',
       ),
 
@@ -349,24 +366,27 @@ module.exports = grammar({
     // trailing comment after the `\` are absorbed, then the newline; the music
     // line keeps going on the next line rather than terminating.
     line_continuation: ($) =>
-      seq('\\', optional($._space), optional($.comment), $._newline),
+      seq('\\', optional($._space), optional($.comment), $._eol),
 
     // ---- Comments / directives ------------------------------------------
     comment: ($) => alias($._comment_tok, $.comment_text),
 
     stylesheet_directive: ($) => alias($._directive_tok, $.directive_text),
 
-    free_text: ($) => seq($._free_text_line, $._newline),
+    free_text: ($) => seq($._free_text_line, $._eol),
 
     // ---- Lexical primitives ---------------------------------------------
-    _line_text: () => /[^\n]+/,
+    _line_text: () => /[^\r\n]+/,
 
-    _free_text_line: () => /[^\n]+/,
+    _free_text_line: () => /[^\r\n]+/,
 
     // Intra-line spacing. The backtick is ABC 2.1's invisible beam-grouping
     // separator (typographic only, no musical effect) and groups with spaces.
     _space: () => /[ \t`]+/,
 
-    _newline: () => /\r?\n/,
+    _newline: () => /\r\n?|\n/,
+
+    // What ends a line that has something on it.
+    _eol: ($) => choice($._newline, $._eof),
   },
 });

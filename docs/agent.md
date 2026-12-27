@@ -1,7 +1,7 @@
 # `croma agent` — help topics for AI agents
 
 `croma agent` explains croma's **non-standard ABC notations** — the
-`[I:cr <code> ...]` / `[I:croma-*]` / `%%croma-*` carriers — to an AI agent or LLM, so
+`[I:cr <code> ...]` / `%%cr <code> ...` carriers — to an AI agent or LLM, so
 it can author ABC annotations that persist through to MusicXML. It is a built-in,
 offline help surface; nothing is fetched and no state is written.
 
@@ -15,11 +15,11 @@ croma agent <topic|alias>   # one notation: what it persists, syntax, example
   persists, its syntax, a **copy-paste ABC example**, and a `verify` command
   (`croma xml file.abc | grep <element>`).
 - A topic is reachable by its short id (`xvoice-slur`), its full carrier name
-  (`croma-xvoice-slur`), or a goal alias (`slur-across-voices`). An unknown
+  (`croma-xvoice-slur`), its code (`xs`), or a goal alias (`slur-across-voices`). An unknown
   topic exits non-zero and lists the available ids.
 
 Start with `croma agent syntax` — the carrier convention itself (the two
-vehicles, `key=value` fields, the compact `[I:cr <code> ...]` codes, and the
+vehicles, `key=value` fields, the `[I:cr <code> ...]` codes, and the
 `-hex=` rule for hostile characters).
 
 ## Relationship to `carriers.md`

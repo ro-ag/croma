@@ -39,7 +39,10 @@ impl LoweringState {
             .unwrap_or_else(|| default_tuplet_q(p, self.compound_meter));
         let r = tuplet.r_value();
         if !(2..=9).contains(&p) || q == 0 || r == 0 {
-            self.diagnostics.push(invalid_tuplet_warning(tuplet.span));
+            // The parser has already reported a note count out of range.
+            if (2..=9).contains(&p) {
+                self.diagnostics.push(invalid_tuplet_warning(tuplet.span));
+            }
             return;
         }
         let pair_id = self.next_tuplet_id;

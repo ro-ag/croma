@@ -18,7 +18,9 @@
 //   3 _symbol_key_tok     line-leading `s:`
 //   4 _directive_tok      `%%...` to end of line
 //   5 _comment_tok        `%...`  to end of line (line start or trailing)
-//   6 _error_sentinel     never emitted; present so the scanner runs in error
+//   6 _eof                end of the file (zero width), where the last line may
+//                         have no newline
+//   7 _error_sentinel     never emitted; present so the scanner runs in error
 //                         recovery and can decline cleanly.
 
 enum TokenType {
@@ -28,6 +30,7 @@ enum TokenType {
   SYMBOL_KEY_TOK,
   DIRECTIVE_TOK,
   COMMENT_TOK,
+  EOF_TOK,
   ERROR_SENTINEL,
 };
 
@@ -61,6 +64,11 @@ bool tree_sitter_abc_external_scanner_scan(void *payload, TSLexer *lexer,
   // every external valid; decline so the internal lexer drives recovery.
   if (valid_symbols[ERROR_SENTINEL]) {
     return false;
+  }
+
+  if (valid_symbols[EOF_TOK] && lexer->eof(lexer)) {
+    lexer->result_symbol = EOF_TOK;
+    return true;
   }
 
   int32_t c = lexer->lookahead;

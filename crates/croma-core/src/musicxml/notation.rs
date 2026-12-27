@@ -34,7 +34,13 @@ impl<'score> MusicXmlWriter<'score> {
         let voice_slot = sequence.staff_voice_slot;
         self.xml.start("notations", &[]);
         for tie in &attachments.ties {
-            let number = tie.pair_id.to_string();
+            let number = match tie.role {
+                TieRole::Start => self
+                    .tie_numbers
+                    .start(&sequence.slur_voice_key, tie.pair_id),
+                TieRole::Stop => self.tie_numbers.stop(&sequence.slur_voice_key, tie.pair_id),
+            }
+            .to_string();
             let mut attrs = vec![
                 (
                     "type",
@@ -48,7 +54,8 @@ impl<'score> MusicXmlWriter<'score> {
             if tie.dotted {
                 attrs.push(("line-type", "dotted"));
             }
-            if self.options.tie_orientation {
+            // The side belongs to the curve; its start says it once.
+            if self.options.tie_orientation && tie.role == TieRole::Start {
                 attrs.push(("orientation", stem::tie_orientation(stem_up, multivoice)));
             }
             self.xml.empty("tied", &attrs);
@@ -71,7 +78,7 @@ impl<'score> MusicXmlWriter<'score> {
             if slur.dotted {
                 attrs.push(("line-type", "dotted"));
             }
-            if self.options.slur_placement {
+            if self.options.slur_placement && slur.role == SlurRole::Start {
                 attrs.push((
                     "placement",
                     stem::slur_placement(stem_up, multivoice, voice_slot),
@@ -242,7 +249,7 @@ impl<'score> MusicXmlWriter<'score> {
         display: Option<&TupletDisplay>,
         default_bracket: Option<&'static str>,
     ) {
-        let mut attrs = vec![("type", tuplet_type)];
+        let mut attrs = vec![("type", tuplet_type), ("number", number)];
         if let Some(display) = display {
             if let Some(bracket) = display.bracket {
                 attrs.push(("bracket", bracket));
@@ -256,7 +263,6 @@ impl<'score> MusicXmlWriter<'score> {
                 self.xml.empty("tuplet", &attrs);
             }
         } else {
-            attrs.push(("number", number));
             if let Some(bracket) = default_bracket {
                 attrs.push(("bracket", bracket));
             }
@@ -406,6 +412,11 @@ pub(crate) fn decoration_notation(decoration: &DecorationAttachment) -> Option<N
     })
 }
 
+/// How a tuplet is drawn, as a decoration: `!cr-td-yes!`, or with both numbers
+/// `!cr-td-yes-a3-eighth-0-n2-eighth-0!`. The long prefix is still read.
+const TUPLET_DISPLAY: &str = "cr-td-";
+const TUPLET_DISPLAY_LONG: &str = "musicxml-tuplet-detail-v1-b";
+
 // Only the MusicXML reader inverts this decoration name back into a `<tuplet>`;
 // the forward writer never calls it. Gate it on the same feature so the default
 // (reader-less) build does not flag it as dead code.
@@ -419,7 +430,7 @@ pub(crate) fn tuplet_display_decoration_name(
         Some(value) => bracket_attr(value)?,
         None => "none",
     };
-    let mut name = format!("musicxml-tuplet-detail-v1-b{bracket}");
+    let mut name = format!("{TUPLET_DISPLAY}{bracket}");
     match (actual, normal) {
         (
             Some((actual_number, actual_type, actual_dots)),
@@ -443,7 +454,8 @@ pub(crate) fn tuplet_display_decoration_name(
 }
 
 fn tuplet_display_notation(name: &str) -> Option<NotationKind> {
-    let rest = name.strip_prefix("musicxml-tuplet-detail-v1-b")?;
+    let rest =
+        (name.strip_prefix(TUPLET_DISPLAY)).or_else(|| name.strip_prefix(TUPLET_DISPLAY_LONG))?;
     let (bracket, detail) = match rest.split_once("-a") {
         Some((bracket, rest)) => {
             let (actual, normal) = rest.split_once("-n")?;

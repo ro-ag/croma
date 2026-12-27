@@ -31,7 +31,7 @@ loose source is repaired explicitly by `croma fmt --auto-fix`.
   MuseScore, Finale, Sibelius).
 - **Lossless round-trip + agent help** (`croma agent`): the
   `MusicXML → ABC → MusicXML` round-trip preserves facts ABC 2.1 cannot natively
-  express through private `[I:cr <code> …]` / `%%croma-*` carriers (ignorable by
+  express through private `[I:cr <code> …]` / `%%cr <code> …` carriers (ignorable by
   other ABC tools; the older `[I:croma-<name> …]` spelling is still read until
   2.0); `croma agent` explains those notations to an AI agent / LLM,
   with the same topics available as a `croma-core` API. See

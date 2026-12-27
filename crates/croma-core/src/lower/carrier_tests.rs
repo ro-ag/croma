@@ -128,13 +128,117 @@ fn compact_code_for_long_covers_the_other_coded_carriers() {
 }
 
 #[test]
-fn compact_code_for_long_ignores_uncoded_and_unrelated_carriers() {
-    // Uncoded long spellings (the other ~15 carriers) and the compact
-    // spelling itself must never be reported as a deprecated long spelling.
-    assert!(compact_code_for_long("croma-clef-cursor id=1").is_none());
-    assert!(compact_code_for_long("croma-tempo bpm=120").is_none());
+fn compact_code_for_long_ignores_unrelated_names() {
+    // The compact spelling itself and names that only share a prefix must never
+    // be reported as a deprecated long spelling.
     assert!(compact_code_for_long("cr le=1").is_none());
     assert!(compact_code_for_long("croma-lyric-extend-suffix verse=1").is_none());
+    assert!(compact_code_for_long("croma-future a=1").is_none());
+}
+
+#[test]
+fn a_code_without_a_shorter_field_form_only_shortens_the_name() {
+    for (code, long) in super::COMPACT_CARRIERS {
+        if super::RESPELLED_CODES.contains(&code) {
+            continue;
+        }
+        assert_eq!(
+            expand_compact_carrier(&format!("cr {code} a=1 text=\"b  c\"")).as_deref(),
+            Some(format!("{long} a=1 text=\"b  c\"").as_str())
+        );
+        assert_eq!(
+            compact_code_for_long(&format!("{long} a=1")),
+            Some((long, code))
+        );
+    }
+}
+
+/// Every carrier reads the same in both spellings.
+#[test]
+fn both_spellings_give_the_same_score() {
+    let body = [
+        (
+            "[I:cr ni id=\"P1-I2\"]C",
+            "[I:croma-note-instrument id=\"P1-I2\"]C",
+        ),
+        (
+            "[I:cr ld verse=1 text=\"John\"]C",
+            "[I:croma-lyric-duplicate verse=1 text=\"John\"]C",
+        ),
+        (
+            "[I:cr tp role=printed text=\"a b\" bpm=99 beat-n=1 beat-d=4]C",
+            "[I:croma-tempo role=printed text=\"a b\" bpm=99 beat-n=1 beat-d=4]C",
+        ),
+        ("[I:cr st bpm=80]C", "[I:croma-sound-tempo bpm=80]C"),
+        (
+            "[I:cr ik fifths=0 accidentals=F:1]C",
+            "[I:croma-initial-key fifths=0 accidentals=F:1]C",
+        ),
+        (
+            "[I:cr im display=\"2/2\" symbol=cut]C",
+            "[I:croma-initial-meter display=\"2/2\" symbol=cut]C",
+        ),
+        (
+            "[I:cr ts symbol=cut][M:2/2]C",
+            "[I:croma-time-symbol symbol=cut][M:2/2]C",
+        ),
+        (
+            "C\nI:cr ts symbol=cut\nM:2/2\n",
+            "C\nI:croma-time-symbol symbol=cut\nM:2/2\n",
+        ),
+        (
+            "[I:cr sb n=1 d=8]C",
+            "[I:croma-musicxml-sequence-backup n=1 d=8]C",
+        ),
+        (
+            "[I:cr tu id=1 actual=11 normal=8 role=start]C",
+            "[I:croma-musicxml-tuplet id=1 actual=11 normal=8 role=start]C",
+        ),
+        ("C[I:cr ag]{de}", "C[I:croma-after-grace]{de}"),
+        (
+            "C[I:cr cc clef=\"bass\" back-n=1 back-d=8]",
+            "C[I:croma-clef-cursor clef=\"bass\" back-n=1 back-d=8]",
+        ),
+        (
+            "C[I:cr bs style=dashed]|",
+            "C[I:croma-barline-style style=dashed]|",
+        ),
+        ("[I:cr mn n=0]C", "[I:croma-measure-number n=0]C"),
+        (
+            "[I:cr xs pair=1 role=start]C[I:cr xs pair=1 role=stop]C",
+            "[I:croma-xvoice-slur pair=1 role=start]C[I:croma-xvoice-slur pair=1 role=stop]C",
+        ),
+    ];
+    let header = [
+        (
+            "%%cr in id=\"P1-I1\" name=\"Drum\" channel=10\n",
+            "%%croma-musicxml-instrument id=\"P1-I1\" name=\"Drum\" channel=10\n",
+        ),
+        (
+            "I:cr ts symbol=cut\nM:2/2\n",
+            "I:croma-time-symbol symbol=cut\nM:2/2\n",
+        ),
+        (
+            "%%cr ts symbol=cut\nM:2/2\n",
+            "%%croma-time-symbol symbol=cut\nM:2/2\n",
+        ),
+    ];
+    let xml = |header: &str, body: &str| {
+        crate::export_musicxml(&format!("X:1\n{header}K:C\nD {body} E|\nw:a b\n"))
+            .expect("exports")
+            .musicxml
+    };
+    let plain = xml("", "C");
+    for (short, long) in body {
+        assert_eq!(xml("", short), xml("", long), "{short}");
+        // A sequence backup only means something between two voices.
+        if !short.contains("cr sb") {
+            assert_ne!(xml("", short), plain, "{short} must have an effect");
+        }
+    }
+    for (short, long) in header {
+        assert_eq!(xml(short, "C"), xml(long, "C"), "{short}");
+    }
 }
 
 #[test]

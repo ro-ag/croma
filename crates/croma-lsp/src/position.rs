@@ -79,7 +79,11 @@ pub fn byte_to_position(
         Err(index) => index - 1,
     };
 
-    let line_start = line_starts.get(line_index).copied().unwrap_or(0);
+    let line_start = match line_index {
+        // A leading BOM is part of the text the client counts characters in.
+        0 => 0,
+        _ => line_starts.get(line_index).copied().unwrap_or(0),
+    };
     let line_start = clamp_to_boundary(text, line_start);
     let prefix_start = line_start.min(offset);
     let prefix = text.get(prefix_start..offset).unwrap_or("");
@@ -149,9 +153,10 @@ pub fn span_length(source: &SourceText, span: Span, encoding: PositionEncoding) 
 /// Convert an LSP [`Position`] back to a UTF-8 byte offset under `encoding`.
 ///
 /// Total: a line past EOF clamps to the document length; a character past the
-/// end of its line clamps to the line's end (including its newline run, so an
-/// end-exclusive edit range can address the line break). Used by the document
-/// store to apply incremental [`Range`] edits against the current text.
+/// end of its line clamps to the end of the line's text, before its line break,
+/// as LSP defines (a range that takes in the break ends at the next line's start).
+/// Used by the document store to apply incremental [`Range`] edits against the
+/// current text.
 pub fn position_to_byte(
     source: &SourceText,
     position: Position,
@@ -165,10 +170,9 @@ pub fn position_to_byte(
         return text.len();
     };
 
-    // The editable extent of a line includes its terminator, so that a range end
-    // of `(line, very_large)` can land on the line break (LSP convention).
-    let line_start = line.start();
-    let line_limit = line.end();
+    // As in `byte_to_position`, the first line starts at a leading BOM.
+    let line_start = if line_index == 0 { 0 } else { line.start() };
+    let line_limit = line.text_end();
     let want = position.character as usize;
 
     let mut byte = line_start;

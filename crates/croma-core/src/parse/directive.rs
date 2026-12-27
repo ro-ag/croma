@@ -1,6 +1,7 @@
 //! Stylesheet directive parsing (`%%score`/`%%staves` and preserved directives).
 
 use crate::diagnostic::Span;
+use crate::escape::is_escaped;
 use crate::parse::field::Spanned;
 use crate::parse::music::trim_spanned_string;
 use crate::source::SourceText;
@@ -37,7 +38,13 @@ pub(super) fn parse_score_stylesheet_directive(
     let name_span = Span::new(name_start, name_start + name.len());
     let value_start = name_span.end;
     let value_text = &text[value_start.saturating_sub(line.content_span.start)..];
-    let value = trim_spanned_string(value_text, value_start);
+    // A `%%` line keeps its text verbatim, so a trailing comment (ABC 2.1 §2.2.1)
+    // is still in it; the names in it are not voices.
+    let comment_start = value_text
+        .char_indices()
+        .find(|(offset, ch)| *ch == '%' && !is_escaped(value_text, *offset))
+        .map_or(value_text.len(), |(offset, _)| offset);
+    let value = trim_spanned_string(&value_text[..comment_start], value_start);
     let directive = crate::parse::field::parse_score_directive(value.clone());
     Some((
         tune_index,

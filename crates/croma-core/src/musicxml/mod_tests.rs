@@ -471,7 +471,7 @@ fn voice_slur_closing_on_chord_attaches_stop_to_chord_head() {
 fn cross_voice_slur_carrier_exports_slur_start_and_stop_in_different_voices() {
     // A MusicXML slur whose start and stop live in DIFFERENT voices cannot be
     // spelled with ABC `(`/`)` (those pair within one `V:` stream). croma
-    // carries it as `[I:croma-xvoice-slur pair=N role=start|stop]` on each end.
+    // carries it as `[I:cr xs pair=N role=start|stop]` on each end.
     // On export the start carrier in voice 1 and the stop carrier in voice 2
     // must each re-emit a `<slur>` on their note — and a normal same-voice
     // `(DE)` slur must still export unchanged.
@@ -479,8 +479,8 @@ fn cross_voice_slur_carrier_exports_slur_start_and_stop_in_different_voices() {
     // single part with a slur from voice 1 into voice 2.
     let source = concat!(
         "X:1\n%%score (1 2)\nM:4/4\nL:1/4\nK:C\n",
-        "V:1\n[I:croma-xvoice-slur pair=1 role=start]C (DE) F |\n",
-        "V:2\n[I:croma-xvoice-slur pair=1 role=stop]G A B z |\n",
+        "V:1\n[I:cr xs pair=1 role=start]C (DE) F |\n",
+        "V:2\n[I:cr xs pair=1 role=stop]G A B z |\n",
     );
     let export = export_musicxml(source).expect("cross-voice slur carrier should export");
 
@@ -1334,7 +1334,7 @@ fn musicxml_tuplet_display_carrier_emits_tuplet_children() {
     assert!(
         export
             .musicxml
-            .contains("<tuplet type=\"start\" bracket=\"yes\">")
+            .contains("<tuplet type=\"start\" number=\"1\" bracket=\"yes\">")
     );
     assert!(export.musicxml.contains("<tuplet-actual>"));
     assert!(export.musicxml.contains("<tuplet-number>2</tuplet-number>"));
@@ -1372,7 +1372,10 @@ fn musicxml_tuplet_bracket_carrier_emits_bracket_attr() {
 
     assert_balanced_xml(&export.musicxml);
     assert_eq!(
-        count(&export.musicxml, "<tuplet type=\"start\" bracket=\"yes\"/>"),
+        count(
+            &export.musicxml,
+            "<tuplet type=\"start\" number=\"1\" bracket=\"yes\"/>"
+        ),
         1
     );
     assert!(!export.musicxml.contains("<tuplet-actual>"));
@@ -1664,7 +1667,7 @@ fn sound_tempo_carrier_emits_playback_without_metronome() {
         "M:4/4\n",
         "L:1/4\n",
         "K:C\n",
-        "[I:croma-sound-tempo bpm=80 beat-n=1 beat-d=4 text=\"80\"]C4|\n",
+        "[I:cr st bpm=80 beat-n=1 beat-d=4 text=\"80\"]C4|\n",
     );
     let export = export_musicxml(source).expect("sound-tempo carrier should export");
 
@@ -2039,9 +2042,9 @@ fn croma_note_instrument_carrier_emits_note_instrument_ids() {
         "T:Perc\n",
         "L:1/4\n",
         "K:C\n",
-        "%%croma-musicxml-instrument id=\"P1-I1\" name=\"Snare Drum\" channel=10 midi-unpitched=39\n",
-        "%%croma-musicxml-instrument id=\"P1-I2\" name=\"Wood Block\" channel=10 midi-unpitched=76\n",
-        "[I:croma-note-instrument id=\"P1-I1\"]D [I:croma-note-instrument id=\"P1-I2\"]C |\n",
+        "%%cr in id=\"P1-I1\" name=\"Snare Drum\" channel=10 midi-unpitched=39\n",
+        "%%cr in id=\"P1-I2\" name=\"Wood Block\" channel=10 midi-unpitched=76\n",
+        "[I:cr ni id=\"P1-I1\"]D [I:cr ni id=\"P1-I2\"]C |\n",
     );
     let export = export_musicxml(source).expect("croma note instrument carrier should export");
 
@@ -2079,8 +2082,8 @@ fn croma_instrument_carrier_preserves_explicit_empty_name() {
         "T:Empty Name\n",
         "L:1/4\n",
         "K:C\n",
-        "%%croma-musicxml-instrument id=\"P1-I1\" name=\"\" channel=1 program=0 volume-cc=100 pan-cc=64\n",
-        "[I:croma-note-instrument id=\"P1-I1\"]C |\n",
+        "%%cr in id=\"P1-I1\" name=\"\" channel=1 program=0 volume-cc=100 pan-cc=64\n",
+        "[I:cr ni id=\"P1-I1\"]C |\n",
     );
     let export =
         export_musicxml(source).expect("empty-name croma instrument carrier should export");
@@ -4369,10 +4372,10 @@ fn lyric_extend_carrier_before_chord_attaches_to_chord_head() {
 fn lyric_duplicate_carrier_before_chord_attaches_to_chord_head() {
     // The reader preserves a second same-verse <lyric> on one note (foreign
     // MusicXML stamps credit lines repeatedly) as the inline
-    // `[I:croma-lyric-duplicate ...]` carrier. Flushed before a CHORD it must
+    // `[I:cr ld ...]` carrier. Flushed before a CHORD it must
     // attach to the chord head; `push_chord_group` used to drop it onto a later
     // note (PDMX duplicate-credit cluster, ~35 files).
-    let source = "X:1\nL:1/8\nK:C\n[I:croma-lyric-duplicate verse=1 text=By][DF]2 G2|\nw: By c\n";
+    let source = "X:1\nL:1/8\nK:C\n[I:cr ld verse=1 text=By][DF]2 G2|\nw: By c\n";
     let export = export_musicxml(source).expect("lyric-duplicate before chord should export");
 
     assert_balanced_xml(&export.musicxml);
@@ -4469,12 +4472,17 @@ fn oversized_octave_and_clef_shifts_clamp_instead_of_panicking() {
     // `V:1 clef=treble+15 octave=125` used to overflow the per-note i8
     // base+shift addition (debug panic). The shift now clamps: the +15
     // suffix gives +2, `octave=125` clamps to +9 (abc2xml's effective
-    // single-digit domain), total +11, so C (octave 4) lands at octave 15.
+    // single-digit domain), total +11, so C (octave 4) lands at octave 15, which
+    // MusicXML does not have: 9 is written and the change reported.
     let export = export_musicxml("X:1\nL:1/4\nK:C\nV:1 clef=treble+15 octave=125\nC2 C2|\n")
         .expect("oversized voice shifts should export");
     assert_balanced_xml(&export.musicxml);
     assert!(
-        export.musicxml.contains("<octave>15</octave>"),
+        export.musicxml.contains("<octave>9</octave>")
+            && export
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("octave 15")),
         "clef +15 (+2) and octave=125 (clamped +9) should shift C to octave 15"
     );
 
@@ -4484,7 +4492,11 @@ fn oversized_octave_and_clef_shifts_clamp_instead_of_panicking() {
         .expect("oversized K: octave should export");
     assert_balanced_xml(&export.musicxml);
     assert!(
-        export.musicxml.contains("<octave>13</octave>"),
+        export.musicxml.contains("<octave>9</octave>")
+            && export
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("octave 13")),
         "octave=99999 on K: should clamp to +9 and shift C to octave 13"
     );
 
@@ -4907,16 +4919,16 @@ fn grouped_voice_overlay_numbers_are_stable_across_measures() {
 }
 
 #[test]
-fn slur_number_allocator_preserves_high_pair_ids_and_remaps_collisions() {
+fn slur_number_allocator_uses_the_lowest_free_number() {
     let mut slur_numbers = SlurNumbers::default();
 
     assert_eq!(
         slur_numbers.number_for("voice-a", 17, crate::model::SlurRole::Start),
-        17
+        1
     );
     assert_eq!(
         slur_numbers.number_for("voice-a", 17, crate::model::SlurRole::Stop),
-        17
+        1
     );
 
     assert_eq!(

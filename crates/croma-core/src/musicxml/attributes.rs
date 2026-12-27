@@ -1,4 +1,4 @@
-use crate::model::{ClefChangeModel, Part, StaffId};
+use crate::model::{Accidental, ClefChangeModel, Part, StaffId};
 
 use super::{MusicXmlWriter, unsupported_transpose_warning};
 
@@ -23,10 +23,21 @@ impl<'score> MusicXmlWriter<'score> {
     }
 
     /// The `<key>` element body shared by the header attributes and mid-tune
-    /// key-change emission.
+    /// key-change emission. The schema allows either `<fifths>` or a list of
+    /// altered steps, so a key with explicit accidentals lists every one it has,
+    /// those of its named key included.
     pub(crate) fn write_key_element(&mut self, key: &crate::model::KeySignatureModel) {
         self.xml.start("key", &[]);
-        self.xml.text_element("fifths", &key.fifths.to_string());
+        if key.explicit_accidentals.is_empty() {
+            self.xml.text_element("fifths", &key.fifths.to_string());
+        }
+        for (step, accidental) in named_key_accidentals(key) {
+            self.xml.text_element("key-step", &step.to_string());
+            self.xml
+                .text_element("key-alter", &accidental.alter().to_string());
+            self.xml
+                .text_element("key-accidental", accidental.musicxml_name());
+        }
         for accidental in &key.explicit_accidentals {
             self.xml
                 .text_element("key-step", &accidental.step.to_string());
@@ -126,7 +137,9 @@ impl<'score> MusicXmlWriter<'score> {
         let attrs_slice = attrs.as_ref().map_or(&[][..], |attrs| &attrs[..]);
         self.xml.start("clef", attrs_slice);
         self.xml.text_element("sign", clef.sign);
-        self.xml.text_element("line", clef.line);
+        if !clef.line.is_empty() {
+            self.xml.text_element("line", clef.line);
+        }
         if clef.octave_change != 0 {
             self.xml
                 .text_element("clef-octave-change", &clef.octave_change.to_string());
@@ -161,6 +174,32 @@ impl<'score> MusicXmlWriter<'score> {
     }
 }
 
+/// The accidentals a key with explicit accidentals takes from its named key: the
+/// `fifths` sharps or flats, less the steps an explicit accidental replaces.
+fn named_key_accidentals(
+    key: &crate::model::KeySignatureModel,
+) -> impl Iterator<Item = (char, Accidental)> {
+    let (order, accidental) = if key.fifths < 0 {
+        ("BEADGCF", Accidental::Flat)
+    } else {
+        ("FCGDAEB", Accidental::Sharp)
+    };
+    let count = if key.explicit_accidentals.is_empty() {
+        0
+    } else {
+        usize::from(key.fifths.unsigned_abs())
+    };
+    order
+        .chars()
+        .take(count)
+        .filter(|step| {
+            !key.explicit_accidentals
+                .iter()
+                .any(|explicit| explicit.step.eq_ignore_ascii_case(step))
+        })
+        .map(move |step| (step, accidental))
+}
+
 pub(crate) fn initial_key_for_part(part: &Part) -> Option<&crate::model::KeySignatureModel> {
     part.voices
         .iter()
@@ -189,24 +228,18 @@ fn meter_parts(display: &str) -> Option<MeterParts> {
         "C|" => Some(meter_parts_with_symbol("2", "2", Some("cut"))),
         "none" | "M:none" => None,
         value => {
-            let parts = if value.contains('+') && !value.trim_start().starts_with('(') {
-                value
-                    .split('+')
-                    .map(|part| {
-                        let (beats, beat_type) = part.trim().split_once('/')?;
-                        Some(MeterPart {
-                            beats: beats.trim().to_owned(),
-                            beat_type: beat_type.trim().to_owned(),
-                        })
-                    })
-                    .collect::<Option<Vec<_>>>()?
-            } else {
-                let (beats, beat_type) = value.split_once('/')?;
-                vec![MeterPart {
-                    beats: strip_grouping_parentheses(beats).to_owned(),
-                    beat_type: beat_type.trim().to_owned(),
-                }]
-            };
+            let parts: Vec<_> = crate::lower::meter_terms(value)?
+                .into_iter()
+                .map(|term| MeterPart {
+                    beats: term
+                        .beats
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join("+"),
+                    beat_type: term.beat_type.to_string(),
+                })
+                .collect();
             (!parts.is_empty()).then_some(MeterParts {
                 parts,
                 symbol: None,
@@ -229,17 +262,9 @@ fn meter_parts_with_symbol(
     }
 }
 
-fn strip_grouping_parentheses(value: &str) -> &str {
-    let trimmed = value.trim();
-    trimmed
-        .strip_prefix('(')
-        .and_then(|value| value.strip_suffix(')'))
-        .unwrap_or(trimmed)
-        .trim()
-}
-
 pub(crate) struct ClefModel {
     pub(crate) sign: &'static str,
+    /// The staff line the sign sits on; empty for `clef=none`, which has none.
     pub(crate) line: &'static str,
     octave_change: i8,
 }
@@ -249,7 +274,10 @@ pub(crate) struct ClefModel {
 pub(crate) fn clef_model(clef: Option<&str>) -> ClefModel {
     let clef = clef.unwrap_or("treble").to_ascii_lowercase();
     let octave_change = crate::lower::voice::clef_octave_shift(&clef);
-    let (sign, line) = if clef.contains("bass") {
+    // The name without its octave part: `bass3-8` -> `bass3`.
+    let name = clef.split(['+', '-', '^', '_']).next().unwrap_or_default();
+    let letters = name.trim_end_matches(|ch: char| ch.is_ascii_digit());
+    let (sign, standard_line) = if clef.contains("bass") {
         ("F", "4")
     } else if clef.contains("alto") {
         ("C", "3")
@@ -258,7 +286,21 @@ pub(crate) fn clef_model(clef: Option<&str>) -> ClefModel {
     } else if clef.contains("perc") {
         ("percussion", "2")
     } else {
-        ("G", "2")
+        match letters.trim() {
+            "none" => ("none", ""),
+            "f" => ("F", "4"),
+            "c" => ("C", "3"),
+            _ => ("G", "2"),
+        }
+    };
+    // ABC 2.1 §4.6: a digit after the name is the staff line it sits on.
+    let line = match (sign, &name[letters.len()..]) {
+        ("F" | "C" | "G", "1") => "1",
+        ("F" | "C" | "G", "2") => "2",
+        ("F" | "C" | "G", "3") => "3",
+        ("F" | "C" | "G", "4") => "4",
+        ("F" | "C" | "G", "5") => "5",
+        _ => standard_line,
     };
     ClefModel {
         sign,

@@ -255,11 +255,15 @@ fn bar_fits(music: &Music, chords: &[Segment]) -> Vec<[f64; KEYS]> {
     if let Some(last) = chords.last() {
         let bar = music.bar_at(last.start);
         let tonic = last.chord.root.pitch_class();
-        let minor = matches!(last.chord.quality, ChordQuality::Minor);
-        fits[bar][tonic + if minor { 12 } else { 0 }] += 0.8;
-        // A minor piece may end on the major chord.
-        if !minor {
-            fits[bar][tonic + 12] += 0.3;
+        use ChordQuality as Q;
+        match last.chord.quality {
+            Q::Minor | Q::Minor7 => fits[bar][tonic + 12] += 0.8,
+            Q::Diminished | Q::Diminished7 | Q::HalfDiminished7 | Q::Augmented => {}
+            _ => {
+                fits[bar][tonic] += 0.8;
+                // A minor piece may end on the major chord.
+                fits[bar][tonic + 12] += 0.3;
+            }
         }
     }
     fits

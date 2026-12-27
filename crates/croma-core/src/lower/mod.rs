@@ -3,7 +3,7 @@ mod align;
 pub(crate) mod carrier;
 pub(crate) mod diagnostics;
 mod semantic;
-mod tempo;
+pub(crate) mod tempo;
 pub(crate) mod tie;
 pub(crate) mod timeline;
 pub(crate) mod tuplet;
@@ -25,7 +25,7 @@ use crate::diagnostic::{Diagnostic, Span};
 use crate::lower::accidental::{accidental_from_field_sign, key_accidental_policy_from_model};
 use crate::lower::align::{align_lyrics, align_symbols};
 use crate::lower::semantic::semantic_voice_from_timeline;
-use crate::lower::tempo::parse_tempo_model;
+use crate::lower::tempo::{parse_tempo_model, tempo_text_model};
 use crate::options::DiagnosticOptions;
 use std::collections::BTreeMap;
 
@@ -37,13 +37,14 @@ use crate::model::{
     MidiInstrumentModel, MusicXmlInstrumentRef, MusicXmlPartInstrumentModel, Part, PartId,
     PreservedDirective, RestVisibility, Score, ScoreDirectiveModel, ScoreDirectiveTokenKindModel,
     ScoreDirectiveTokenModel, ScoreMetadata, SlurRole, Staff, StaffId, StemDirectionModel,
-    TempoBeat, TempoBeatRole, TempoModel, TextLine, TimelineEventKind, TupletRole, VoiceId,
-    VoicePropertiesModel, VoiceTimeline, XVOICE_SLUR_PAIR_ID_BASE, checked_lcm,
+    TempoBeat, TempoBeatRole, TempoModel, TextLine, TupletRole, VoiceId, VoicePropertiesModel,
+    VoiceTimeline, XVOICE_SLUR_PAIR_ID_BASE, checked_lcm,
 };
 use crate::parse::ParseReport;
 use crate::parse::field::{
     FieldState, KeyAccidental, KeyMode, KeySignature, KeyTonicAccidental, Meter, MeterKind,
-    Spanned, StemDirection, UnitNoteLength, VoiceDefinition, VoiceProperties, parse_meter,
+    Spanned, StemDirection, UnitNoteLength, VoiceDefinition, VoiceProperties, parse_key,
+    parse_meter,
 };
 use crate::syntax::tune::ScoreLineBreak;
 use crate::syntax::{
@@ -209,6 +210,9 @@ struct MultiVoiceLowering {
     /// Long-form carrier names already warned about in this document — the
     /// warning is per KIND, not per occurrence (an old export carries hundreds).
     deprecated_carriers_seen: std::collections::BTreeSet<&'static str>,
+    /// Whether the only voice is still the one a tune has until it names its
+    /// own, with nothing written in it. The first voice named takes its place.
+    unused_default_voice: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,6 +255,7 @@ impl MultiVoiceLowering {
             xvoice_slur_pair_ids: Vec::new(),
             next_xvoice_slur_pair_id: XVOICE_SLUR_PAIR_ID_BASE,
             deprecated_carriers_seen: std::collections::BTreeSet::new(),
+            unused_default_voice: false,
         };
 
         for voice in &field_state.voices {
@@ -271,7 +276,19 @@ impl MultiVoiceLowering {
         // header key is seeded directly rather than via `apply_key_change`, so
         // merge its modifiers into the initial (current) voice here. In a
         // single-voice tune that is the whole tune; abc2xml does the same.
+        if let Some(meter) = &field_state.meter
+            && meter_is_invalid_for_lowering(&meter.value)
+            // One with a zero in it has been reported by the field parser.
+            && !crate::parse::field::meter_has_zero(&meter.value)
+        {
+            (lowering.diagnostics).push(invalid_meter_change_warning(meter.span));
+        }
         if let Some(key) = field_state.key.as_ref() {
+            if key_is_invalid_for_lowering(&key.value) && key.value.accidentals.is_empty() {
+                lowering
+                    .diagnostics
+                    .push(invalid_key_change_warning(key.span));
+            }
             if key.value.compact_accidentals_ignored {
                 lowering
                     .diagnostics
@@ -289,6 +306,8 @@ impl MultiVoiceLowering {
                 merge_voice_properties(&mut state.properties, key_props);
             }
         }
+        lowering.unused_default_voice =
+            field_state.voices.is_empty() && field_state.voice.is_none();
         lowering
     }
 
@@ -400,12 +419,14 @@ impl MultiVoiceLowering {
     /// tune body): record a zero-duration tempo-change event at the current
     /// voice position so exporters reproduce the change in place.
     fn apply_tempo_change(&mut self, tempo: &Spanned<String>) {
-        let unit = self.unit;
+        let unit = self.current_state().unit;
         if crate::lower::tempo::has_unterminated_quote(&tempo.value) {
             self.diagnostics
                 .push(unterminated_tempo_quote_warning(tempo.span));
         }
-        if let Some(model) = parse_tempo_model(&tempo.value, tempo.span, unit) {
+        if let Some(model) = parse_tempo_model(&tempo.value, tempo.span, unit)
+            .or_else(|| tempo_text_model(&tempo.value, tempo.span))
+        {
             self.current_state()
                 .lowered
                 .push(LoweredEvent::TempoChange(model));
@@ -435,13 +456,26 @@ impl MultiVoiceLowering {
         // not a tonic-less F#-only signature. A tonic-less `K:` with NO modifying
         // accidental is genuine junk (`K:???`) and still falls through to the
         // invalid-field reject below.
+        // One that names a key of its own (`K:none ^F`, `K:exp ^F`) replaces it.
         if key.value.tonic.is_none()
+            && !matches!(
+                key.value.mode,
+                KeyMode::None
+                    | KeyMode::Explicit
+                    | KeyMode::HighlandPipes
+                    | KeyMode::HighlandPipesMarked
+            )
             && !key.value.accidentals.is_empty()
-            && let Some(prevailing) = self
-                .current_state()
-                .current_key
-                .clone()
-                .filter(|prev| prev.tonic.is_some())
+            && let Some(prevailing) = self.current_state().current_key.clone().filter(|prev| {
+                prev.tonic.is_some()
+                    || matches!(
+                        prev.mode,
+                        KeyMode::None
+                            | KeyMode::Explicit
+                            | KeyMode::HighlandPipes
+                            | KeyMode::HighlandPipesMarked
+                    )
+            })
         {
             let merged = Spanned::new(merge_key_modification(&prevailing, &key.value), key.span);
             self.apply_current_voice_key_change(&merged);
@@ -840,7 +874,7 @@ impl MultiVoiceLowering {
                         self.current_state()
                             .diagnostics
                             .push(free_meter_multirest_warning(rest.span));
-                        let unit = self.unit;
+                        let unit = self.current_state().unit;
                         let duration = self.current_state().scaled_duration(
                             unit,
                             Fraction::new(count, 1),
@@ -870,19 +904,12 @@ impl MultiVoiceLowering {
                 }
                 MusicItem::Spacer(spacer) => {
                     if self.current_state().has_pending_spacer_prefix_attachments() {
+                        // A spacer takes no time: it is not a member of a tuplet
+                        // or broken rhythm and does not interrupt a tie, so it
+                        // stays out of the time groups.
                         let source_order = self.next_source_order();
-                        let attachments = self
-                            .current_state()
-                            .take_timed_attachments(&AttachmentBundle::default());
-                        self.current_state().push_time_group(
-                            vec![(
-                                LoweredEventAtom {
-                                    kind: LoweredEventAtomKind::Spacer { span: spacer.span },
-                                    duration: Fraction::zero(),
-                                },
-                                false,
-                                attachments,
-                            )],
+                        self.current_state().push_attached_spacer(
+                            spacer.span,
                             line.line_index,
                             source_order,
                         );
@@ -903,10 +930,11 @@ impl MultiVoiceLowering {
                 MusicItem::Tuplet(tuplet) => self.current_state().start_tuplet(tuplet),
                 MusicItem::Slur(slur) => self.current_state().apply_slur(*slur),
                 MusicItem::Tie(tie) => self.current_state().apply_tie(*tie),
-                MusicItem::Overlay(overlay) => self
-                    .current_state()
-                    .lowered
-                    .push(LoweredEvent::Overlay(*overlay)),
+                MusicItem::Overlay(overlay) => {
+                    let state = self.current_state();
+                    state.start_overlay_layer();
+                    state.lowered.push(LoweredEvent::Overlay(*overlay));
+                }
                 MusicItem::VariantEnding(ending) => {
                     if self.current_state().broken_left_available {
                         self.push_implicit_regular_barline(ending.span);
@@ -1021,6 +1049,12 @@ impl MultiVoiceLowering {
         let incoming = voice_properties_model(&voice.value);
         self.current_voice = voice.value.id.value.clone();
         let index = self.ensure_voice(voice);
+        if existing.is_some() && self.voices[index].lowered.is_empty() {
+            // Nothing has been written in this voice yet, so this describes how
+            // it starts rather than a change part-way through.
+            merge_voice_properties(&mut self.voices[index].initial_properties, incoming);
+            return;
+        }
         if existing.is_some()
             && let Some(clef) = incoming.clef
             && previous_clef.as_deref() != Some(clef.text.as_str())
@@ -1054,13 +1088,21 @@ impl MultiVoiceLowering {
             let incoming = voice_properties_model(&voice.value);
             merge_voice_properties(&mut self.voices[index].properties, incoming);
             self.voices[index].source_span = voice.span;
+            self.unused_default_voice = false;
             return index;
         }
         let id = VoiceId {
             value: voice.value.id.value.clone(),
             span: voice.value.id.span,
         };
-        let properties = voice_properties_model(&voice.value);
+        let mut properties = voice_properties_model(&voice.value);
+        if std::mem::take(&mut self.unused_default_voice)
+            && let Some(unused) = self.voices.pop()
+        {
+            // The clef and octave of the header `K:` are those of the first voice.
+            let named = std::mem::replace(&mut properties, unused.properties);
+            merge_voice_properties(&mut properties, named);
+        }
         let state = LoweringState::new(
             id,
             properties,
@@ -1092,6 +1134,7 @@ impl MultiVoiceLowering {
     }
 
     fn current_state(&mut self) -> &mut LoweringState {
+        self.unused_default_voice = false;
         let index = self
             .voices
             .iter()
@@ -1136,32 +1179,32 @@ impl MultiVoiceLowering {
         // bar line is a legitimate *tacet* bar (the voice rests for that
         // measure) that abc2xml keeps so the voice stays measure-aligned with
         // its siblings, so it must not be collapsed.
-        let single_voice = self.voices.len() == 1;
-        let mut voices = self
-            .voices
-            .into_iter()
-            .map(|voice| build_voice_timeline(voice, meter_duration, single_voice, diagnostics))
-            .collect::<Vec<_>>();
-        if voices.len() > 1 {
-            voices.retain(|voice| {
-                voice_has_timeline_content(voice)
+        //
+        // The voice `1` every tune starts with is not a voice of a tune that
+        // only ever names others, so it is dropped before that count.
+        let mut states = self.voices;
+        if states.len() > 1 {
+            states.retain(|voice| {
+                voice_has_music(voice)
                     || voice.properties != VoicePropertiesModel::default()
                     || voice.id.value != "1"
             });
         }
-        voices
+        let single_voice = states.len() == 1;
+        states
+            .into_iter()
+            .map(|voice| build_voice_timeline(voice, meter_duration, single_voice, diagnostics))
+            .collect()
     }
 }
 
-fn voice_has_timeline_content(voice: &VoiceTimeline) -> bool {
-    voice.measures.iter().any(|measure| {
-        !measure.overlays.is_empty()
-            || measure.events.iter().any(|event| {
-                matches!(
-                    event.kind,
-                    TimelineEventKind::Note { .. } | TimelineEventKind::Rest { .. }
-                )
-            })
+fn voice_has_music(voice: &LoweringState) -> bool {
+    voice.lowered.iter().any(|event| match event {
+        LoweredEvent::Overlay(_) => true,
+        LoweredEvent::Timed(timed) => {
+            !matches!(timed.event.kind, LoweredEventAtomKind::Spacer { .. })
+        }
+        _ => false,
     })
 }
 
@@ -1180,7 +1223,10 @@ fn default_voice_definition(span: Span) -> Spanned<VoiceDefinition> {
 /// Merge a later voice definition into the existing properties: any field set
 /// by the new definition overrides, and unset fields keep their existing value
 /// so a bare `V:` switch does not discard the original clef/name/etc.
-fn merge_voice_properties(existing: &mut VoicePropertiesModel, incoming: VoicePropertiesModel) {
+pub(crate) fn merge_voice_properties(
+    existing: &mut VoicePropertiesModel,
+    incoming: VoicePropertiesModel,
+) {
     if incoming.name.is_some() {
         existing.name = incoming.name;
     }
@@ -1249,6 +1295,11 @@ fn voice_properties_model(voice: &VoiceDefinition) -> VoicePropertiesModel {
             .as_ref()
             .map(text_line_from_spanned),
     }
+}
+
+/// The clef, octave, transpose and middle modifiers in the text of a `K:` field.
+pub(crate) fn key_field_properties(text: &str) -> VoicePropertiesModel {
+    key_clef_properties_model(&parse_key(text, Span::new(0, 0)).properties)
 }
 
 /// Build a `VoicePropertiesModel` carrying only the clef/octave/middle/transpose
@@ -1638,6 +1689,7 @@ fn effective_key_display<'a>(voice: &'a LoweringState, header: Option<&'a str>) 
             LoweredEvent::KeyChange(key) => Some(key.display.as_str()),
             _ => None,
         })
+        .or(voice.initial_key.as_ref().map(|key| key.display.as_str()))
         .or(header)
 }
 
@@ -1654,6 +1706,7 @@ fn effective_meter_display<'a>(
             LoweredEvent::MeterChange(meter) => Some(meter.display.as_str()),
             _ => None,
         })
+        .or((voice.initial_meter.as_ref()).map(|meter| meter.display.as_str()))
         .or(header)
 }
 
@@ -1688,10 +1741,11 @@ fn key_signature_model(key: &Spanned<KeySignature>) -> KeySignatureModel {
 }
 
 fn meter_is_invalid_for_lowering(meter: &Meter) -> bool {
-    matches!(meter.kind, MeterKind::Complex)
-        && !meter.raw.contains('/')
-        && !meter.raw.contains('+')
-        && !meter.raw.contains('(')
+    crate::parse::field::meter_has_zero(meter)
+        || (matches!(meter.kind, MeterKind::Complex)
+            && !meter.raw.contains('/')
+            && !meter.raw.contains('+')
+            && !meter.raw.contains('('))
 }
 
 /// Whether a `K:` change carries no usable key information and so must be ignored
@@ -1706,7 +1760,7 @@ fn meter_is_invalid_for_lowering(meter: &Meter) -> bool {
 ///   list defines the signature even with no tonic step (§3.1.14).
 ///
 /// A tonic-less `K:` that only *modifies* the prevailing key (`K:^F`) never reaches
-/// here — `apply_current_voice_key_change` rewrites it to a tonic-ful key first.
+/// here — `apply_current_voice_key_change` rewrites it to a complete key first.
 ///
 /// The `KeyMode::None` arm subsumes the empty-`raw` and literal-`none` spellings
 /// (`parse_key` maps both to that mode), so no separate `raw` string checks are
@@ -1746,7 +1800,14 @@ fn merge_key_modification(prevailing: &KeySignature, body: &KeySignature) -> Key
         // Reads as "prevailing key + modifier" so its display differs from the
         // prevailing key and a mid-tune <key> is emitted (the dedupe keys on the
         // display); also the form `croma fmt --auto-fix` would sanitise to.
-        raw: format!("{} {}", prevailing.raw.trim(), body.raw.trim()),
+        raw: format!(
+            "{} {}",
+            match prevailing.raw.trim() {
+                "" => "none",
+                raw => raw,
+            },
+            body.raw.trim()
+        ),
         tonic: prevailing.tonic,
         mode: prevailing.mode.clone(),
         accidentals,
@@ -1760,6 +1821,11 @@ fn merge_key_modification(prevailing: &KeySignature, body: &KeySignature) -> Key
 }
 
 pub(crate) fn key_fifths(key: &KeySignature) -> i8 {
+    // `K:Hp` marks the F sharp and C sharp of the pipe scale on the staff
+    // (ABC 2.1 §3.1.14); `K:HP` leaves the staff bare.
+    if key.mode == KeyMode::HighlandPipesMarked {
+        return 2;
+    }
     let Some(tonic) = key.tonic else {
         return 0;
     };
@@ -1882,6 +1948,15 @@ fn project_voice_midi(
             switches.push((field.line_span.start, voice.value.id.value.as_str()));
         }
     }
+    for line in &tune_music.lines {
+        for item in &line.items {
+            if let MusicItem::InlineField(inline) = item
+                && let Some(voice) = &inline.voice
+            {
+                switches.push((inline.span.start, voice.value.id.value.as_str()));
+            }
+        }
+    }
     switches.sort_by_key(|(position, _)| *position);
 
     let default_voice = voices[0].id.value.clone();
@@ -1931,12 +2006,9 @@ fn project_voice_midi(
     let mut musicxml_instruments_by_voice: BTreeMap<&str, Vec<MusicXmlPartInstrumentModel>> =
         BTreeMap::new();
     for directive in &tune_music.preserved_directives {
-        if directive
-            .name
-            .value
-            .eq_ignore_ascii_case("croma-musicxml-instrument")
+        if let Some(fields) = carrier::line_carrier_fields(directive, carrier::PART_INSTRUMENT_LONG)
             && let Some(instrument) =
-                parse_musicxml_part_instrument_directive(&directive.value.value, directive.span)
+                parse_musicxml_part_instrument_directive(&fields, directive.span)
         {
             let voice_id = voice_at(directive.span.start);
             let instruments = musicxml_instruments_by_voice.entry(voice_id).or_default();
@@ -2619,7 +2691,7 @@ fn apply_midi_instrument_directive(value: &str, span: Span, model: &mut MidiInst
         // score-relevant sound metadata; every other controller is playback-only.
         "control" => {
             let integers: Vec<u8> = tokens.map_while(leading_u8).collect();
-            if let [controller, value, ..] = integers.as_slice() {
+            if let [controller, value @ 0..=127, ..] = integers.as_slice() {
                 match controller {
                     7 => {
                         model.volume_cc = Some(*value);
@@ -2695,43 +2767,46 @@ pub(crate) fn meter_duration(meter: &Meter) -> Option<Fraction> {
     }
 }
 
-fn complex_meter_duration(raw: &str) -> Option<Fraction> {
-    let value = raw.trim();
-    if value.contains('+') && !value.trim_start().starts_with('(') {
-        let mut total = Fraction::zero();
-        let mut saw_part = false;
-        for part in value.split('+') {
-            let (numerator, denominator) = part.trim().split_once('/')?;
-            total = total.checked_add(Fraction::new(
-                numerator.trim().parse().ok()?,
-                denominator.trim().parse().ok()?,
-            ))?;
-            saw_part = true;
-        }
-        return saw_part.then_some(total);
-    }
-
-    if let Some((beats, beat_type)) = value.split_once('/') {
-        let beats = beats
-            .trim()
-            .strip_prefix('(')
-            .and_then(|beats| beats.strip_suffix(')'))
-            .unwrap_or_else(|| beats.trim());
-        let denominator = beat_type.trim().parse::<u32>().ok()?;
-        let numerator = additive_u32(beats)?;
-        return Some(Fraction::new(numerator, denominator));
-    }
-    None
+/// One beat group of a meter: the beat counts that share a beat unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MeterTerm {
+    pub(crate) beats: Vec<u32>,
+    pub(crate) beat_type: u32,
 }
 
-fn additive_u32(value: &str) -> Option<u32> {
-    let mut total = 0u32;
-    let mut saw_part = false;
-    for part in value.split('+') {
-        total = total.checked_add(part.trim().parse::<u32>().ok()?)?;
-        saw_part = true;
+/// The beat groups a meter spells: `3/4` is one, `2/4+3/8` two. A count written
+/// without a unit shares the next one, so `2+3/8` and `(2+3)/8` (ABC 2.1
+/// §3.1.6) are both one group of 2+3 eighths. `None` for anything else.
+pub(crate) fn meter_terms(raw: &str) -> Option<Vec<MeterTerm>> {
+    let mut terms = Vec::new();
+    let mut beats = Vec::new();
+    for part in raw.split('+') {
+        let (count, beat_type) = match part.split_once('/') {
+            Some((count, beat_type)) => (count, Some(beat_type)),
+            None => (part, None),
+        };
+        let count = count.trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '(' | ')'));
+        beats.push(count.parse().ok()?);
+        if let Some(beat_type) = beat_type {
+            terms.push(MeterTerm {
+                beats: std::mem::take(&mut beats),
+                beat_type: beat_type.trim().parse().ok()?,
+            });
+        }
     }
-    saw_part.then_some(total)
+    beats.is_empty().then_some(terms)
+}
+
+fn complex_meter_duration(raw: &str) -> Option<Fraction> {
+    let mut total = Fraction::zero();
+    for term in meter_terms(raw)? {
+        let mut beats = 0u32;
+        for count in term.beats {
+            beats = beats.checked_add(count)?;
+        }
+        total = total.checked_add(Fraction::new(beats, term.beat_type))?;
+    }
+    Some(total)
 }
 
 fn barline_lowering_kinds_with_kind(

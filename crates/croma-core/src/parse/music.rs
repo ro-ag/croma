@@ -4,6 +4,7 @@
 
 use crate::diagnostic::{Diagnostic, RecoveryNote, Severity, Span, SpecReference};
 pub(super) use crate::escape::is_escaped;
+use crate::lower::carrier::{PART_INSTRUMENT_LONG, TIME_SYMBOL_LONG};
 use crate::lower::{abc_field_reference, music_code_span};
 use crate::model::RestVisibility;
 use crate::parse::ParseReport;
@@ -12,8 +13,8 @@ use crate::parse::directive::{
     parse_preserved_stylesheet_directive, parse_score_stylesheet_directive,
 };
 use crate::parse::field::{
-    DialectState, InterpretationField, ParsedAbcFields, ParsedField, ParsedFieldKind,
-    ScoreDirective, Spanned, parse_voice_for_music,
+    DecorationDelimiter, DialectState, InterpretationField, ParsedAbcFields, ParsedField,
+    ParsedFieldKind, ScoreDirective, Spanned, is_bare_clef_shorthand, parse_voice_for_music,
 };
 use crate::parse::lyric::{parse_lyric_line, parse_symbol_line};
 use crate::source::SourceText;
@@ -59,6 +60,7 @@ pub(crate) fn parse_music_document(
         })
         .collect::<Vec<_>>();
 
+    let mut long_carriers_seen = std::collections::BTreeSet::new();
     for line in &surface.line_map.lines {
         let LineContext::TuneBody { tune_index } = line.context else {
             if matches!(line.context, LineContext::TuneHeader { .. })
@@ -102,11 +104,11 @@ pub(crate) fn parse_music_document(
                     parse_preserved_stylesheet_directive(source, line)
                     && let Some(tune) = tunes.iter_mut().find(|tune| tune.tune_index == tune_index)
                 {
-                    push_unsupported_directive_warning(
+                    push_directive_warning(
                         &mut diagnostics,
                         diagnostic_options,
-                        &directive.name.value,
-                        directive.name.span,
+                        &directive,
+                        &mut long_carriers_seen,
                     );
                     tune.preserved_directives.push(directive);
                 }
@@ -146,11 +148,16 @@ pub(crate) fn parse_music_document(
                     | MusicFieldLineKind::PostTuneText(_)
                     | MusicFieldLineKind::Other => {}
                 }
-                if let Some((voice_field, code_span)) = same_line_voice_music {
+                if let Some((voice_field, music)) = same_line_voice_music {
                     tune.body_fields.push(voice_field);
-                    if let Some(mut parsed_line) =
-                        parse_music_code_line(source, fields, tune_index, line, code_span)
-                    {
+                    if let Some(mut parsed_line) = parse_music_code_line(
+                        source,
+                        fields,
+                        tune_index,
+                        line,
+                        &music.value,
+                        music.span,
+                    ) {
                         merge_continued_barline_run(surface, tune, &mut parsed_line.line);
                         diagnostics.extend(parsed_line.diagnostics);
                         tune.lines.push(parsed_line.line);
@@ -168,12 +175,26 @@ pub(crate) fn parse_music_document(
                 tune.score_directives.push(directive);
             } else if let Some((_, directive)) = parse_preserved_stylesheet_directive(source, line)
             {
-                push_unsupported_directive_warning(
+                push_directive_warning(
                     &mut diagnostics,
                     diagnostic_options,
-                    &directive.name.value,
-                    directive.name.span,
+                    &directive,
+                    &mut long_carriers_seen,
                 );
+                if let Some(fields) =
+                    crate::lower::carrier::line_carrier_fields(&directive, TIME_SYMBOL_LONG)
+                {
+                    let value =
+                        Spanned::new(format!("{TIME_SYMBOL_LONG} {fields}"), directive.span);
+                    tune.body_fields.push(MusicFieldLine {
+                        line_index: line.index,
+                        code: 'I',
+                        line_span: line.content_span,
+                        marker_span: directive.marker_span,
+                        value: value.clone(),
+                        kind: MusicFieldLineKind::Unknown(value),
+                    });
+                }
                 tune.preserved_directives.push(directive);
             }
             continue;
@@ -183,8 +204,11 @@ pub(crate) fn parse_music_document(
             continue;
         }
         let code_span = music_code_span(line);
+        let Some(code_text) = source.slice(code_span) else {
+            continue;
+        };
         if let Some(mut parsed_line) =
-            parse_music_code_line(source, fields, tune_index, line, code_span)
+            parse_music_code_line(source, fields, tune_index, line, code_text, code_span)
         {
             merge_continued_barline_run(surface, tune, &mut parsed_line.line);
             diagnostics.extend(parsed_line.diagnostics);
@@ -262,13 +286,13 @@ fn parse_music_code_line(
     fields: &ParsedAbcFields,
     tune_index: usize,
     line: &crate::syntax::tune::ClassifiedLine,
+    code_text: &str,
     code_span: Span,
 ) -> Option<ParsedMusicLineWithDiagnostics> {
     let line_text = source.slice(line.text_span)?;
-    let code_text = source.slice(code_span)?;
     let dialect = fields
         .tune(tune_index)
-        .map(|tune| tune.current.dialect.clone())
+        .map(|tune| tune.dialect_at_line(line.index).clone())
         .unwrap_or_else(|| DialectState::from_options(Default::default()));
     let mut parser = MusicLineParser::new(code_text, code_span.start, dialect);
     let mut parsed_line = parser.parse(line.index, line.span, code_span);
@@ -303,7 +327,9 @@ fn parse_music_code_line(
     })
 }
 
-fn same_line_voice_music(field: Option<&ParsedField>) -> Option<(MusicFieldLine, Span)> {
+/// The music written on a `V:` line after the voice id. The text (with any `+:`
+/// continuation joined on, see `FieldParser::field_value`) keeps source offsets.
+fn same_line_voice_music(field: Option<&ParsedField>) -> Option<(MusicFieldLine, Spanned<String>)> {
     let field = field?;
     let ParsedFieldKind::Voice(voice) = &field.kind else {
         return None;
@@ -324,7 +350,7 @@ fn same_line_voice_music(field: Option<&ParsedField>) -> Option<(MusicFieldLine,
             value: voice_value,
             kind: MusicFieldLineKind::Voice(voice),
         },
-        music.span,
+        music,
     ))
 }
 
@@ -385,7 +411,9 @@ fn looks_like_same_line_music(value: &str) -> bool {
         .unwrap_or_default()
         .trim();
     let first_token_lower = first_token.to_ascii_lowercase();
-    if is_voice_parameter_token(first_token)
+    // `bass-8`, `alto4`, `treble+8`: a clef, not the notes its letters spell.
+    if is_bare_clef_shorthand(&first_token_lower)
+        || is_voice_parameter_token(first_token)
         || matches!(
             first_token_lower.as_str(),
             "name"
@@ -621,6 +649,8 @@ pub(crate) struct MusicLineParser<'line> {
     pub(super) index: usize,
     pub(super) dialect: DialectState,
     pub(super) pending_attachments: AttachmentBundle,
+    /// Open grace groups around the current position.
+    pub(super) nesting: u32,
     pub(super) tokens: Vec<MusicToken>,
     pub(super) items: Vec<MusicItem>,
     pub(super) diagnostics: Vec<Diagnostic>,
@@ -634,6 +664,7 @@ impl<'line> MusicLineParser<'line> {
             index: 0,
             dialect,
             pending_attachments: AttachmentBundle::default(),
+            nesting: 0,
             tokens: Vec::new(),
             items: Vec::new(),
             diagnostics: Vec::new(),
@@ -666,6 +697,7 @@ impl<'line> MusicLineParser<'line> {
                 '<' | '>' => self.parse_broken_rhythm(),
                 '&' => self.parse_overlay(),
                 '-' => self.parse_tie(false),
+                ch if self.is_score_line_break(ch) => self.parse_score_line_break(),
                 '!' | '+' => self.parse_decoration(ch),
                 '~' | 'H' | 'L' | 'M' | 'O' | 'P' | 'S' | 'T' | 'u' | 'v' => {
                     self.parse_shorthand_decoration()
@@ -704,6 +736,28 @@ impl<'line> MusicLineParser<'line> {
             tokens: std::mem::take(&mut self.tokens),
             items: std::mem::take(&mut self.items),
         }
+    }
+
+    /// Whether `ch` is a score line-break character in the current dialect: `$`
+    /// by default, `!` after `I:linebreak !` (which also moves decorations to
+    /// `+...+`, ABC 2.1 §6.1.1).
+    fn is_score_line_break(&self, ch: char) -> bool {
+        match ch {
+            '$' => self.dialect.line_break.dollar,
+            '!' => {
+                self.dialect.line_break.bang
+                    && self.dialect.decoration_delimiter != DecorationDelimiter::Bang
+            }
+            _ => false,
+        }
+    }
+
+    /// A line break is layout only: it produces no item and nothing around it
+    /// (a pending chord symbol, a broken rhythm) is interrupted by it.
+    fn parse_score_line_break(&mut self) {
+        let start = self.index;
+        self.bump_char();
+        self.push_token(MusicTokenKind::ScoreLineBreak, self.span(start, self.index));
     }
 
     pub(super) fn parse_whitespace(&mut self) {
@@ -836,6 +890,8 @@ impl<'line> MusicLineParser<'line> {
     fn left_bracket_closes_before_barline(&self) -> bool {
         let scan_start = self.index + '['.len_utf8();
         let mut in_quote = false;
+        // Chords and inline fields inside the ending close their own brackets.
+        let mut depth = 0usize;
         for (offset, ch) in self.text[scan_start..].char_indices() {
             let index = scan_start + offset;
             if ch == '"' && !is_escaped(self.text, index) {
@@ -846,6 +902,8 @@ impl<'line> MusicLineParser<'line> {
                 continue;
             }
             match ch {
+                '[' => depth += 1,
+                ']' if depth > 0 => depth -= 1,
                 ']' => return true,
                 '|' => return false,
                 _ => {}
@@ -1161,6 +1219,32 @@ pub(super) fn redundant_chord_tie_warning(span: Span) -> Diagnostic {
     ))
 }
 
+pub(super) fn empty_chord_warning(span: Span) -> Diagnostic {
+    Diagnostic::new(
+        Severity::Warning,
+        "abc.music.empty_chord",
+        "A chord without notes was ignored",
+        span,
+    )
+    .with_spec_reference(abc_music_reference())
+    .with_recovery_note(RecoveryNote::new(
+        "The brackets were preserved in syntax but take no time in the measure.",
+    ))
+}
+
+pub(super) fn trailing_chord_attachment_warning(span: Span) -> Diagnostic {
+    Diagnostic::new(
+        Severity::Warning,
+        "abc.music.trailing_chord_attachment",
+        "Text, a decoration or a grace group after the last note of a chord was ignored",
+        span,
+    )
+    .with_spec_reference(abc_music_reference())
+    .with_recovery_note(RecoveryNote::new(
+        "Inside a chord these belong to the note that follows them.",
+    ))
+}
+
 pub(super) fn invalid_length_warning(span: Span, message: &'static str) -> Diagnostic {
     Diagnostic::new(
         Severity::Warning,
@@ -1187,14 +1271,36 @@ fn unsupported_directive_warning(span: Span) -> Diagnostic {
     ))
 }
 
-fn push_unsupported_directive_warning(
+/// Warns of a directive croma does not read, or reads in a deprecated spelling
+/// (once for each kind of carrier).
+fn push_directive_warning(
     diagnostics: &mut Vec<Diagnostic>,
     options: crate::DiagnosticOptions,
-    name: &str,
-    span: Span,
+    directive: &crate::syntax::PreservedDirectiveSyntax,
+    long_carriers_seen: &mut std::collections::BTreeSet<&'static str>,
 ) {
-    if options.should_emit_croma_carrier_warning(name) {
-        diagnostics.push(unsupported_directive_warning(span));
+    for (long, code) in [(PART_INSTRUMENT_LONG, "in"), (TIME_SYMBOL_LONG, "ts")] {
+        if crate::lower::carrier::line_carrier_fields(directive, long).is_none() {
+            continue;
+        }
+        if directive.name.value.eq_ignore_ascii_case(long)
+            && long_carriers_seen.insert(long)
+            && options.should_emit_croma_carrier_warning(long)
+        {
+            diagnostics.push(crate::lower::deprecated_carrier_spelling_warning(
+                directive.name.span,
+                long,
+                code,
+            ));
+        }
+        return;
+    }
+    let name = crate::lower::carrier::unknown_directive_name(&format!(
+        "{} {}",
+        directive.name.value, directive.value.value
+    ));
+    if options.should_emit_croma_carrier_warning(&name) {
+        diagnostics.push(unsupported_directive_warning(directive.name.span));
     }
 }
 

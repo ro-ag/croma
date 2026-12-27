@@ -39,7 +39,7 @@ pub enum Command {
     Analyze(AnalyzeArgs),
     /// Explain croma's non-standard ABC notations to an AI agent/LLM.
     ///
-    /// Prints help topics for the `[I:croma-*]` / `%%croma-*` carriers — the
+    /// Prints help topics for the `[I:cr <code>]` / `%%cr <code>` carriers — the
     /// annotations that make MusicXML facts survive the round trip through ABC.
     /// `croma agent` lists the topics; `croma agent <topic>` shows one with a
     /// copy-paste example.
@@ -60,7 +60,7 @@ pub enum Command {
 
 /// Options shared by every subcommand that feed the parser and diagnostics.
 #[derive(Debug, Args, Clone)]
-pub struct CommonArgs {
+pub struct ParseArgs {
     /// Parse in strict mode (default).
     #[arg(long, group = "parse_mode_group", global = true)]
     pub strict: bool,
@@ -73,18 +73,24 @@ pub struct CommonArgs {
     /// Interpret the source against the ABC 2.2 draft spec.
     #[arg(long = "abc-2.2-draft", global = true)]
     pub abc_2_2_draft: bool,
+    /// Suppress warnings for unrecognized croma private carriers.
+    #[arg(long, global = true)]
+    pub silence_croma_carrier_warnings: bool,
+}
+
+#[derive(Debug, Args, Clone)]
+pub struct CommonArgs {
+    #[command(flatten)]
+    pub parse: ParseArgs,
     /// Diagnostics output format.
     #[arg(long, value_enum, default_value_t = DiagnosticsFormat::Text, global = true)]
     pub diagnostics: DiagnosticsFormat,
     /// Treat warnings as errors (non-zero exit when any warning is present).
     #[arg(long, global = true)]
     pub warnings_as_errors: bool,
-    /// Suppress warnings for unrecognized croma private carriers.
-    #[arg(long, global = true)]
-    pub silence_croma_carrier_warnings: bool,
 }
 
-impl CommonArgs {
+impl ParseArgs {
     fn spec(&self) -> AbcSpecVersion {
         if self.abc_2_2_draft {
             AbcSpecVersion::V22Draft
@@ -103,7 +109,7 @@ impl CommonArgs {
         }
     }
 
-    /// Lower the common flags into core `ParseOptions`.
+    /// Lower the parse flags into core `ParseOptions`.
     pub fn parse_options(&self) -> ParseOptions {
         let options = ParseOptions::new(self.spec(), self.parse_mode());
         if self.silence_croma_carrier_warnings {
@@ -111,6 +117,13 @@ impl CommonArgs {
         } else {
             options
         }
+    }
+}
+
+impl CommonArgs {
+    /// Lower the common flags into core `ParseOptions`.
+    pub fn parse_options(&self) -> ParseOptions {
+        self.parse.parse_options()
     }
 
     /// The chosen diagnostics format.
@@ -200,8 +213,9 @@ pub struct FmtArgs {
     /// Apply safe, pitch-preserving auto-fixes in addition to formatting.
     #[arg(long)]
     pub auto_fix: bool,
+    // Not `CommonArgs`: formatting reports no diagnostics.
     #[command(flatten)]
-    pub common: CommonArgs,
+    pub parse: ParseArgs,
 }
 
 /// Arguments for `croma read`: read a MusicXML file and project the

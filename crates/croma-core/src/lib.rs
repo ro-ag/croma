@@ -149,5 +149,9 @@ pub fn export_musicxml_with_options(
 mod totality_tests;
 
 #[cfg(test)]
+#[path = "regression_tests.rs"]
+mod regression_tests;
+
+#[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;

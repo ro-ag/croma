@@ -329,6 +329,25 @@
     }
   },
   {
+    "type": "repeat_ending",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "annotation",
+          "named": true
+        },
+        {
+          "type": "chord_symbol",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "rest",
     "named": true,
     "fields": {},
@@ -580,10 +599,6 @@
   },
   {
     "type": "pitch",
-    "named": true
-  },
-  {
-    "type": "repeat_ending",
     "named": true
   },
   {

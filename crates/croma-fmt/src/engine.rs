@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use croma_core::{MusicLine, MusicTokenKind, ParseOptions, parse_document};
+use croma_core::{MusicLine, MusicTokenKind, ParseOptions, SourceText, parse_document};
 
 /// Produce the canonical formatting of `source`.
 pub(crate) fn format(source: &str, options: ParseOptions) -> String {
@@ -25,7 +25,9 @@ pub(crate) fn format(source: &str, options: ParseOptions) -> String {
     let mut out = String::with_capacity(source.len());
     let mut pending_blank = false;
 
-    for (index, raw) in source.lines().enumerate() {
+    // The parser's own lines: a bare `\r` ends one too, which `str::lines` misses.
+    let lines = SourceText::new(source);
+    for (index, raw) in (0..lines.line_count()).filter_map(|n| Some((n, lines.line_text(n)?))) {
         let line = match music_lines.get(&index) {
             Some(music_line) if !music_line.tokens.is_empty() => {
                 format_music_body_line(source, music_line, raw)
@@ -47,6 +49,9 @@ pub(crate) fn format(source: &str, options: ParseOptions) -> String {
         out.push('\n');
     }
 
+    if lines.has_leading_bom() {
+        out.insert(0, '\u{feff}');
+    }
     out
 }
 
@@ -96,6 +101,7 @@ fn format_music_line(source: &str, line: &MusicLine) -> String {
     let tokens = &line.tokens;
     let mut out = String::new();
     let mut pending_space = false;
+    let mut previous_end = None;
 
     for (index, token) in tokens.iter().enumerate() {
         if is_contained(token, tokens, index) {
@@ -105,6 +111,10 @@ fn format_music_line(source: &str, line: &MusicLine) -> String {
             MusicTokenKind::Whitespace => pending_space = true,
             _ => {
                 let slice = source.get(token.span.start..token.span.end).unwrap_or("");
+                // A gap no token stands for (between a `\` and a `%` comment).
+                let gap = previous_end.and_then(|end| source.get(end..token.span.start));
+                pending_space |= gap.is_some_and(|gap| gap.starts_with(char::is_whitespace));
+                previous_end = Some(token.span.end);
                 if !out.is_empty() && pending_space {
                     out.push(' ');
                 }

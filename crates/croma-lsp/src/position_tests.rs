@@ -52,15 +52,19 @@ fn combining_char_counts_as_its_own_scalar() {
 }
 
 #[test]
-fn bom_prefixed_file_anchors_first_line_at_content_start() {
-    // A leading BOM is content_start = 3; the first line still starts there.
+fn a_leading_bom_counts_as_text_of_the_first_line() {
+    // The client sent the mark as part of the document, so it counts it.
     let src = SourceText::new("\u{feff}X:1\nK:C\n");
-    // 'X' is the first content byte at offset 3.
-    let x = byte_to_position(&src, 3, PositionEncoding::Utf8);
-    assert_eq!(x, pos(0, 0));
-    // An offset *inside* the BOM (0) clamps to the first line, column 0.
-    let in_bom = byte_to_position(&src, 0, PositionEncoding::Utf8);
-    assert_eq!(in_bom, pos(0, 0));
+    for (encoding, x) in [
+        (PositionEncoding::Utf8, pos(0, 3)),
+        (PositionEncoding::Utf16, pos(0, 1)),
+    ] {
+        assert_eq!(byte_to_position(&src, 0, encoding), pos(0, 0));
+        assert_eq!(position_to_byte(&src, pos(0, 0), encoding), 0);
+        assert_eq!(byte_to_position(&src, 3, encoding), x);
+        assert_eq!(position_to_byte(&src, x, encoding), 3);
+        assert_eq!(position_to_byte(&src, pos(1, 0), encoding), 7);
+    }
 }
 
 #[test]
@@ -185,9 +189,12 @@ fn measure_matches_byte_to_position_column_on_one_line() {
 
 #[test]
 fn position_to_byte_clamps_character_past_line_end() {
-    let src = SourceText::new("ab\ncd\n");
-    // Line 0 "ab" + newline: a huge character clamps to the line's end
-    // (its terminator), i.e. byte 3.
-    let p = pos(0, 999);
-    assert_eq!(position_to_byte(&src, p, PositionEncoding::Utf8), 3);
+    // A huge character clamps to the end of the text, before the line break.
+    for text in ["ab\ncd\n", "ab\r\ncd\r\n", "ab\rcd\r"] {
+        let src = SourceText::new(text);
+        for character in [2, 3, 999] {
+            let p = pos(0, character);
+            assert_eq!(position_to_byte(&src, p, PositionEncoding::Utf8), 2);
+        }
+    }
 }

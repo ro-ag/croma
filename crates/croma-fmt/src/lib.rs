@@ -159,18 +159,17 @@ pub struct FixResult {
 /// also what keeps `format` and [`auto_fix`] from disagreeing about whether a
 /// file needs changing.
 pub fn format(source: &str, options: FormatOptions) -> String {
-    let migrated = fixes::migrate_carriers(source, options.parse);
+    let (migrated, _) = fixes::migrate_carriers(source, options.parse);
     engine::format(&migrated, options.parse)
 }
 
-/// The carrier respellings [`format`] considers for `source`, in source order.
+/// The carrier respellings [`format`] makes in `source`, in source order.
 ///
 /// Exposed so a caller that only *checks* formatting (`croma fmt --check`) can
 /// say which deprecated carriers it would migrate instead of reporting a bare
-/// "would reformat". These are candidates: `format` keeps them only if the whole
-/// set clears its runtime gate.
+/// "would reformat". One that does not clear the runtime gate is not listed.
 pub fn carrier_migrations(source: &str, options: FormatOptions) -> Vec<Change> {
-    fixes::carrier_migrations(source, options.parse)
+    fixes::migrate_carriers(source, options.parse).1
 }
 
 /// True when `source` is already in canonical form.

@@ -62,14 +62,12 @@ fn chords_and_grace_groups_are_not_duplicated() {
 
 // --- carrier compaction -------------------------------------------------
 
-/// A tune body carrying every coded carrier in its long spelling — the two
+/// A tune body with every carrier whose fields are respelled too — the two
 /// harmony-text variants included — plus one quoted value (`number="1,2"`).
 ///
-/// It deliberately holds *no* uncoded carrier: `carrier_migration_is_idempotent`
-/// asserts that no `croma-` survives a pass, which only holds because every
-/// carrier here has a compact spelling. Adding an uncoded one (or a comment
-/// or annotation that merely looks like a carrier) breaks that assertion —
-/// those cases have their own tests below.
+/// `carrier_migration_is_idempotent` asserts that no `croma-` survives a pass, so
+/// a comment or annotation that merely looks like a carrier has its own test
+/// below.
 const LONG_CARRIERS: &str = concat!(
     "X:1\nM:4/4\nL:1/4\nK:C\n",
     "[I:croma-lyric-extend verse=1]C ",
@@ -98,7 +96,7 @@ fn carrier_migration_is_idempotent() {
 }
 
 #[test]
-fn carrier_migration_covers_every_coded_carrier() {
+fn carrier_migration_respells_fields() {
     let out = fmt(LONG_CARRIERS);
     for compact in [
         "[I:cr le=1]",
@@ -156,40 +154,111 @@ fn carrier_migration_covers_optional_and_quoted_payloads() {
     }
 }
 
-/// The other 15 carriers have no compact code, so `format` must leave each
-/// of them exactly as written. `croma-lyric-duplicate` is the sharpest case:
-/// its payload is shaped like the forms that *do* migrate and its name
-/// shares a prefix with `croma-lyric-extend`.
-///
-/// `croma-musicxml-instrument` is normally a `%%`-directive line rather than
-/// an inline field; it is written inline here because the inline field is
-/// the surface this migration scans.
+/// Every other carrier only gets a shorter name; its fields stay as written.
 #[test]
-fn carrier_migration_leaves_uncoded_carriers_alone() {
-    for value in [
-        "croma-musicxml-tuplet id=1 actual=3 normal=2 role=start",
-        "croma-clef-cursor clef=\"treble\" back-n=1 back-d=4",
-        "croma-after-grace",
-        "croma-time-symbol symbol=common",
-        "croma-measure-number n=12",
-        "croma-tempo role=printed text=\"Allegro\"",
-        "croma-sound-tempo bpm=120 beat-n=1 beat-d=4",
-        "croma-lyric-duplicate verse=1 text=\"John Peel\"",
-        "croma-initial-key fifths=2",
-        "croma-initial-meter display=\"4/4\"",
-        "croma-note-instrument id=\"P1-I1\"",
-        "croma-barline-style style=dashed",
-        "croma-xvoice-slur pair=1 role=start",
-        "croma-musicxml-sequence-backup n=1 d=4",
-        "croma-musicxml-instrument id=\"P1-I1\"",
+fn carrier_migration_shortens_the_name_of_every_other_carrier() {
+    for (code, name, fields) in [
+        (
+            "tu",
+            "musicxml-tuplet",
+            " id=1 actual=11 normal=8 role=start",
+        ),
+        ("cc", "clef-cursor", " clef=\"treble\" back-n=1 back-d=4"),
+        ("ag", "after-grace", ""),
+        ("ts", "time-symbol", " symbol=common"),
+        ("mn", "measure-number", " n=12"),
+        ("tp", "tempo", " role=printed text=\"Allegro\""),
+        ("st", "sound-tempo", " bpm=120 beat-n=1 beat-d=4"),
+        ("ld", "lyric-duplicate", " verse=1 text=\"John  Peel\""),
+        ("ik", "initial-key", " fifths=2"),
+        ("im", "initial-meter", " display=\"4/4\""),
+        ("ni", "note-instrument", " id=\"P1-I1\""),
+        ("bs", "barline-style", " style=dashed"),
+        ("xs", "xvoice-slur", " pair=1 role=start"),
+        ("sb", "musicxml-sequence-backup", " n=1 d=4"),
     ] {
-        let src = format!("X:1\nM:4/4\nL:1/4\nK:C\n[I:{value}]C D E F |\n");
+        let src = format!("X:1\nM:4/4\nL:1/4\nK:C\n[I:croma-{name}{fields}]C D E F |\n");
         let out = fmt(&src);
         assert!(
-            out.contains(&format!("[I:{value}]")),
-            "only the coded carriers migrate; got: {out:?}"
+            out.contains(&format!("[I:cr {code}{fields}]")),
+            "got: {out:?}"
         );
     }
+}
+
+#[test]
+fn carrier_migration_covers_whole_lines() {
+    let src = concat!(
+        "X:1\n%%croma-musicxml-instrument id=\"P1-I1\" name=\"Drum\" channel=10\n",
+        "I:croma-time-symbol symbol=cut % kept\nM:2/2\nL:1/4\nK:C\n",
+        "[I:croma-note-instrument id=\"P1-I1\"]C D E F |\n",
+    );
+    let out = fmt(src);
+    assert!(
+        out.contains("\n%%cr in id=\"P1-I1\" name=\"Drum\" channel=10\n"),
+        "got: {out:?}"
+    );
+    assert!(
+        out.contains("\nI:cr ts symbol=cut % kept\n"),
+        "got: {out:?}"
+    );
+    assert_eq!(
+        verify::musicxml_of(src, ParseOptions::default()),
+        verify::musicxml_of(&out, ParseOptions::default())
+    );
+    assert_eq!(auto_fix(src, FormatOptions::default()).output, out);
+}
+
+/// croma lowers one tune at a time, and so must the gate.
+#[test]
+fn edits_are_checked_on_the_tune_they_are_in() {
+    let first = "X:1\nL:1/4\nK:C\nCDEF|\n\n";
+    let src = format!("{first}X:2\nL:1/4\nK:C\nC D [|] E F ||: G A :|\n");
+    let fixed = auto_fix(&src, FormatOptions::default());
+    assert_eq!(fixed.output, src);
+    assert!(fixed.changes.is_empty(), "got: {:?}", fixed.changes);
+
+    // A later tune is still fixed, whatever the one before it is like.
+    let broken = "X:1\nK:C\n[I:croma-lyric-extend verse=1]\n\n";
+    let src = format!("{broken}X:2\nK: C\n[I:croma-lyric-extend verse=1]g 2 A|\n");
+    let fixed = auto_fix(&src, FormatOptions::default());
+    assert_eq!(
+        fixed.output,
+        format!("{broken}X:2\nK:C\n[I:cr le=1]g2 A|\n")
+    );
+    assert_eq!(fmt(&src), format!("{broken}X:2\nK: C\n[I:cr le=1]g 2 A|\n"));
+}
+
+#[test]
+fn a_header_edit_is_checked_on_every_tune() {
+    let src = "I:croma-time-symbol symbol=cut\nM: 2/2\n\nX:1\nK:C\nC|\n\nX:2\nK:C\nD|\n";
+    let fixed = auto_fix(src, FormatOptions::default());
+    assert!(fixed.output.contains("M:2/2\n"), "got: {:?}", fixed.output);
+}
+
+#[test]
+fn a_comment_after_a_continuation_stays_a_comment() {
+    let src = "X:1\nK:C\nC D \\ %  a   b\nE F\n";
+    let out = fmt(src);
+    assert!(out.contains("C D \\ %  a   b\n"), "got: {out:?}");
+    assert_eq!(fmt(&out), out);
+}
+
+/// A lone carriage return ends a line for the parser, so it does here too.
+#[test]
+fn bare_carriage_returns_end_lines() {
+    let out = fmt("X:1\rK:C\n^C D\n^ C D\n^C D\n");
+    assert_eq!(out, "X:1\nK:C\n^C D\n^ C D\n^C D\n");
+    let fixed = auto_fix(
+        "X:1\nK:C\n%%MIDI  program 0\rC D E F|\n",
+        FormatOptions::default(),
+    );
+    assert_eq!(fixed.output, "X:1\nK:C\n%%MIDI program 0\nC D E F|\n");
+}
+
+#[test]
+fn a_leading_byte_order_mark_is_kept() {
+    assert_eq!(fmt("\u{feff}X:1\nK:C\nC  D|\n"), "\u{feff}X:1\nK:C\nC D|\n");
 }
 
 /// A `%` opens an ABC comment and a `"…"` is an annotation; neither is an
@@ -262,8 +331,8 @@ fn unlowerable_source_keeps_its_long_carrier_in_both_modes() {
     let src = "X:1\nM:4/4\nL:1/4\nK:C\n[I:croma-lyric-extend verse=1]\n";
     assert!(verify::musicxml_of(src, ParseOptions::default()).is_none());
     assert!(
-        !carrier_migrations(src, FormatOptions::default()).is_empty(),
-        "fixture must offer a migration to reject"
+        carrier_migrations(src, FormatOptions::default()).is_empty(),
+        "a migration that is not made must not be reported"
     );
 
     let formatted = fmt(src);
@@ -309,5 +378,26 @@ fn inline_voice_prefix_is_never_dropped() {
     assert_eq!(
         verify::pitch_seq_of(src, ParseOptions::default()),
         verify::pitch_seq_of(&out, ParseOptions::default()),
+    );
+}
+
+#[test]
+fn the_long_tuplet_decoration_gets_its_short_spelling() {
+    let long = "X:1\nL:1/8\nK:C\n(3!musicxml-tuplet-detail-v1-byes!CDE F2 |\n";
+    let short = fmt(long);
+    assert!(short.contains("!cr-td-yes!"), "{short}");
+    assert!(!short.contains("musicxml-tuplet"), "{short}");
+    let xml = |abc: &str| verify::musicxml_of(abc, ParseOptions::default());
+    assert!(xml(long).is_some_and(|xml| xml.contains("bracket=\"yes\"")));
+    assert_eq!(xml(long), xml(&short));
+}
+
+#[test]
+fn an_indented_long_carrier_directive_keeps_its_indent() {
+    let long = "X:1\n  %%croma-musicxml-instrument id=\"P1-I1\" name=\"Drum\" channel=10\nL:1/4\nK:C\n[I:croma-note-instrument id=\"P1-I1\"]C|\n";
+    let fixed = auto_fix(long, FormatOptions::default()).output;
+    assert!(
+        fixed.contains("%%cr in id=\"P1-I1\" name=\"Drum\" channel=10\n"),
+        "{fixed}"
     );
 }

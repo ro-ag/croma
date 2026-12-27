@@ -127,7 +127,20 @@ pub fn parse_tune_report_from_document(document: &AbcDocument) -> ParseReport<Op
 fn header_time_symbol_from_fields(
     fields: &ParsedAbcFields,
     header_field_indices: &[usize],
+    directives: &[crate::syntax::PreservedDirectiveSyntax],
 ) -> Option<String> {
+    // `%%cr ts` says the same as `I:cr ts`.
+    let from_directive = |before: usize| {
+        (directives.iter().rev())
+            .filter(|directive| directive.span.start < before)
+            .find_map(|directive| {
+                let fields = crate::lower::carrier::line_carrier_fields(
+                    directive,
+                    crate::lower::carrier::TIME_SYMBOL_LONG,
+                )?;
+                parse_time_symbol_value(&fields)
+            })
+    };
     let mut pending = None;
     for field_index in header_field_indices {
         let Some(field) = fields.field(*field_index) else {
@@ -137,7 +150,9 @@ fn header_time_symbol_from_fields(
             ParsedFieldKind::Interpretation(InterpretationField::CromaTimeSymbol { value }) => {
                 pending = parse_time_symbol_value(&value.value);
             }
-            ParsedFieldKind::Meter(_) => return pending,
+            ParsedFieldKind::Meter(_) => {
+                return pending.or_else(|| from_directive(field.line_span.start));
+            }
             _ => {}
         }
     }
@@ -199,8 +214,13 @@ fn parse_tune_report_with_fields(
         if let Some(parsed_meter) = tune_fields.header.meter.as_ref() {
             meter = parsed_meter.value.raw.clone();
         }
-        header_time_symbol =
-            header_time_symbol_from_fields(fields, &tune_fields.header_field_indices);
+        header_time_symbol = header_time_symbol_from_fields(
+            fields,
+            &tune_fields.header_field_indices,
+            music
+                .and_then(|music| music.tune(tune.index))
+                .map_or(&[], |music| &music.preserved_directives),
+        );
         tune_field_state = Some(&tune_fields.header);
 
         for field_index in &tune_fields.header_field_indices {
@@ -231,6 +251,10 @@ fn parse_tune_report_with_fields(
                     });
                 }
                 ParsedFieldKind::Tempo(value) => {
+                    if crate::lower::tempo::has_unterminated_quote(&value.value) {
+                        diagnostics
+                            .push(crate::lower::unterminated_tempo_quote_warning(value.span));
+                    }
                     tempo_line = Some(TextLine {
                         text: value.value.clone(),
                         span: value.span,

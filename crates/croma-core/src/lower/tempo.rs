@@ -1,7 +1,7 @@
 //! Tempo (`Q:`) field parsing into the semantic tempo model.
 
 use crate::diagnostic::Span;
-use crate::model::{Fraction, TempoBeat, TempoBeatRole, TempoModel, gcd, gcd_u64};
+use crate::model::{Fraction, TempoBeat, TempoBeatRole, TempoModel, gcd, gcd_u128};
 
 /// Parse an ABC `Q:` tempo field (ABC 2.1 §3.1.8) into a structured model.
 ///
@@ -41,6 +41,27 @@ pub(crate) fn parse_tempo_model(
     Some(TempoModel {
         text,
         beat,
+        beat_role: TempoBeatRole::PrintedMetronome,
+        source_span: span,
+    })
+}
+
+/// A `Q:` field without a tempo in it, as text: `Q:Allegro`, or `Q:"Allegro` with
+/// its closing quote missing. In the header the writer prints such a field as it
+/// stands; a change inside the tune needs a model of its own.
+pub(crate) fn tempo_text_model(raw: &str, span: Span) -> Option<TempoModel> {
+    let (text, remainder) = extract_quoted_text(raw);
+    let quoted_first = raw.trim_start().starts_with('"');
+    let remainder = crate::text::decode_text_string(remainder.trim());
+    let text = match text {
+        Some(text) if remainder.is_empty() => text,
+        Some(text) if quoted_first => format!("{text} {remainder}"),
+        Some(text) => format!("{remainder} {text}"),
+        None => remainder,
+    };
+    (!text.trim().is_empty()).then_some(TempoModel {
+        text: Some(text),
+        beat: None,
         beat_role: TempoBeatRole::PrintedMetronome,
         source_span: span,
     })
@@ -182,16 +203,16 @@ fn parse_fraction(token: &str) -> Option<(u32, u32)> {
     }
 }
 
-/// Sum two beat fractions, reduced. The cross products are taken in u64 (two
-/// u32 products plus a sum cannot overflow it); `None` when the reduced sum
-/// still does not fit u32, so the caller treats the field as non-numeric.
+/// Sum two beat fractions, reduced. The cross products are taken in u128: two
+/// u32 products fit u64, but their sum may not. `None` when the reduced sum
+/// does not fit u32, so the caller treats the field as non-numeric.
 fn add_fractions(a_num: u32, a_den: u32, b_num: u32, b_den: u32) -> Option<(u32, u32)> {
     if a_den == 0 {
         return Some((b_num, b_den));
     }
-    let num = u64::from(a_num) * u64::from(b_den) + u64::from(b_num) * u64::from(a_den);
-    let den = u64::from(a_den) * u64::from(b_den);
-    let divisor = gcd_u64(num, den);
+    let num = u128::from(a_num) * u128::from(b_den) + u128::from(b_num) * u128::from(a_den);
+    let den = u128::from(a_den) * u128::from(b_den);
+    let divisor = gcd_u128(num, den);
     Some((
         u32::try_from(num / divisor).ok()?,
         u32::try_from(den / divisor).ok()?,

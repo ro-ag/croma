@@ -88,7 +88,7 @@
             },
             {
               "type": "SYMBOL",
-              "name": "_newline"
+              "name": "_eol"
             }
           ]
         },
@@ -101,7 +101,7 @@
             },
             {
               "type": "SYMBOL",
-              "name": "_newline"
+              "name": "_eol"
             }
           ]
         },
@@ -168,7 +168,7 @@
             },
             {
               "type": "SYMBOL",
-              "name": "_newline"
+              "name": "_eol"
             }
           ]
         },
@@ -181,7 +181,7 @@
             },
             {
               "type": "SYMBOL",
-              "name": "_newline"
+              "name": "_eol"
             }
           ]
         }
@@ -218,7 +218,7 @@
         },
         {
           "type": "SYMBOL",
-          "name": "_newline"
+          "name": "_eol"
         }
       ]
     },
@@ -253,7 +253,7 @@
         },
         {
           "type": "SYMBOL",
-          "name": "_newline"
+          "name": "_eol"
         }
       ]
     },
@@ -292,7 +292,7 @@
             },
             {
               "type": "SYMBOL",
-              "name": "_newline"
+              "name": "_eol"
             }
           ]
         },
@@ -305,7 +305,7 @@
             },
             {
               "type": "SYMBOL",
-              "name": "_newline"
+              "name": "_eol"
             }
           ]
         },
@@ -346,7 +346,7 @@
         },
         {
           "type": "SYMBOL",
-          "name": "_newline"
+          "name": "_eol"
         }
       ]
     },
@@ -381,7 +381,7 @@
         },
         {
           "type": "SYMBOL",
-          "name": "_newline"
+          "name": "_eol"
         }
       ]
     },
@@ -430,7 +430,7 @@
         },
         {
           "type": "SYMBOL",
-          "name": "_newline"
+          "name": "_eol"
         }
       ]
     },
@@ -634,25 +634,29 @@
     "length": {
       "type": "TOKEN",
       "content": {
-        "type": "CHOICE",
-        "members": [
-          {
-            "type": "PATTERN",
-            "value": "[0-9]+\\/[0-9]+"
-          },
-          {
-            "type": "PATTERN",
-            "value": "[0-9]+\\/+"
-          },
-          {
-            "type": "PATTERN",
-            "value": "\\/+[0-9]*"
-          },
-          {
-            "type": "PATTERN",
-            "value": "[0-9]+"
-          }
-        ]
+        "type": "PREC",
+        "value": 1,
+        "content": {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "PATTERN",
+              "value": "[0-9]+\\/[0-9]+"
+            },
+            {
+              "type": "PATTERN",
+              "value": "[0-9]+\\/+"
+            },
+            {
+              "type": "PATTERN",
+              "value": "\\/+[0-9]*"
+            },
+            {
+              "type": "PATTERN",
+              "value": "[0-9]+"
+            }
+          ]
+        }
       }
     },
     "rest": {
@@ -726,65 +730,69 @@
       "value": "y"
     },
     "chord": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "["
-        },
-        {
-          "type": "REPEAT1",
-          "content": {
+      "type": "PREC_DYNAMIC",
+      "value": 1,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "["
+          },
+          {
+            "type": "REPEAT1",
+            "content": {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "note"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "tie"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "slur"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "decoration"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "chord_symbol"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "annotation"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "_space"
+                }
+              ]
+            }
+          },
+          {
+            "type": "STRING",
+            "value": "]"
+          },
+          {
             "type": "CHOICE",
             "members": [
               {
                 "type": "SYMBOL",
-                "name": "note"
+                "name": "length"
               },
               {
-                "type": "SYMBOL",
-                "name": "tie"
-              },
-              {
-                "type": "SYMBOL",
-                "name": "slur"
-              },
-              {
-                "type": "SYMBOL",
-                "name": "decoration"
-              },
-              {
-                "type": "SYMBOL",
-                "name": "chord_symbol"
-              },
-              {
-                "type": "SYMBOL",
-                "name": "annotation"
-              },
-              {
-                "type": "SYMBOL",
-                "name": "_space"
+                "type": "BLANK"
               }
             ]
           }
-        },
-        {
-          "type": "STRING",
-          "value": "]"
-        },
-        {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "SYMBOL",
-              "name": "length"
-            },
-            {
-              "type": "BLANK"
-            }
-          ]
-        }
-      ]
+        ]
+      }
     },
     "grace_group": {
       "type": "SEQ",
@@ -857,7 +865,7 @@
             "members": [
               {
                 "type": "PATTERN",
-                "value": "[^\"^_<>@\\n][^\"\\n]*"
+                "value": "([^\"\\\\^_<>@\\r\\n]|\\\\[^\\r\\n])([^\"\\\\\\r\\n]|\\\\[^\\r\\n])*"
               },
               {
                 "type": "BLANK"
@@ -882,7 +890,7 @@
           },
           {
             "type": "PATTERN",
-            "value": "[\\^_<>@][^\"\\n]*"
+            "value": "[\\^_<>@]([^\"\\\\\\r\\n]|\\\\[^\\r\\n])*"
           },
           {
             "type": "STRING",
@@ -905,7 +913,7 @@
               },
               {
                 "type": "PATTERN",
-                "value": "[^!\\n|]*"
+                "value": "[^!\\r\\n|]*"
               },
               {
                 "type": "STRING",
@@ -925,7 +933,7 @@
               },
               {
                 "type": "PATTERN",
-                "value": "[^+\\n|]*"
+                "value": "[^+\\r\\n|]*"
               },
               {
                 "type": "STRING",
@@ -1088,79 +1096,85 @@
       "value": "&"
     },
     "repeat_ending": {
-      "type": "TOKEN",
-      "content": {
-        "type": "CHOICE",
-        "members": [
-          {
-            "type": "SEQ",
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "TOKEN",
+          "content": {
+            "type": "CHOICE",
             "members": [
               {
-                "type": "STRING",
-                "value": "["
-              },
-              {
-                "type": "PATTERN",
-                "value": "[0-9]"
-              },
-              {
-                "type": "CHOICE",
+                "type": "SEQ",
                 "members": [
                   {
-                    "type": "PATTERN",
-                    "value": "[0-9,\\-]*"
+                    "type": "STRING",
+                    "value": "["
                   },
                   {
-                    "type": "BLANK"
+                    "type": "PATTERN",
+                    "value": "[0-9]"
+                  },
+                  {
+                    "type": "CHOICE",
+                    "members": [
+                      {
+                        "type": "PATTERN",
+                        "value": "[0-9,\\-]*"
+                      },
+                      {
+                        "type": "BLANK"
+                      }
+                    ]
                   }
                 ]
-              }
-            ]
-          },
-          {
-            "type": "SEQ",
-            "members": [
-              {
-                "type": "STRING",
-                "value": "["
               },
               {
-                "type": "STRING",
-                "value": "\""
-              },
-              {
-                "type": "PATTERN",
-                "value": "[^\"\\n]*"
-              },
-              {
-                "type": "STRING",
-                "value": "\""
-              }
-            ]
-          },
-          {
-            "type": "SEQ",
-            "members": [
-              {
-                "type": "PATTERN",
-                "value": "[0-9]"
-              },
-              {
-                "type": "CHOICE",
+                "type": "SEQ",
                 "members": [
                   {
                     "type": "PATTERN",
-                    "value": "[0-9,\\-]*"
+                    "value": "[0-9]"
                   },
                   {
-                    "type": "BLANK"
+                    "type": "CHOICE",
+                    "members": [
+                      {
+                        "type": "PATTERN",
+                        "value": "[0-9,\\-]*"
+                      },
+                      {
+                        "type": "BLANK"
+                      }
+                    ]
                   }
                 ]
               }
             ]
           }
-        ]
-      }
+        },
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "["
+            },
+            {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "chord_symbol"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "annotation"
+                }
+              ]
+            }
+          ]
+        }
+      ]
     },
     "barline": {
       "type": "CHOICE",
@@ -1278,7 +1292,7 @@
                 "type": "IMMEDIATE_TOKEN",
                 "content": {
                   "type": "PATTERN",
-                  "value": "[^\\]\\n]+"
+                  "value": "[^\\]\\r\\n]+"
                 }
               },
               "named": true,
@@ -1348,7 +1362,7 @@
         },
         {
           "type": "SYMBOL",
-          "name": "_newline"
+          "name": "_eol"
         }
       ]
     },
@@ -1379,17 +1393,17 @@
         },
         {
           "type": "SYMBOL",
-          "name": "_newline"
+          "name": "_eol"
         }
       ]
     },
     "_line_text": {
       "type": "PATTERN",
-      "value": "[^\\n]+"
+      "value": "[^\\r\\n]+"
     },
     "_free_text_line": {
       "type": "PATTERN",
-      "value": "[^\\n]+"
+      "value": "[^\\r\\n]+"
     },
     "_space": {
       "type": "PATTERN",
@@ -1397,7 +1411,20 @@
     },
     "_newline": {
       "type": "PATTERN",
-      "value": "\\r?\\n"
+      "value": "\\r\\n?|\\n"
+    },
+    "_eol": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "_newline"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_eof"
+        }
+      ]
     }
   },
   "extras": [],
@@ -1405,6 +1432,10 @@
     [
       "_file_header_item",
       "_header_line"
+    ],
+    [
+      "chord",
+      "repeat_ending"
     ]
   ],
   "precedences": [],
@@ -1432,6 +1463,10 @@
     {
       "type": "SYMBOL",
       "name": "_comment_tok"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_eof"
     },
     {
       "type": "SYMBOL",

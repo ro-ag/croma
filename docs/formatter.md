@@ -30,17 +30,18 @@ croma fmt --auto-fix FILE # additionally apply safe, gated curations of loose so
   runs, `format` respells a deprecated long-spelling carrier into its compact
   equivalent (`[I:croma-lyric-extend verse=1]` → `[I:cr le=1]`, the
   `CarrierCompaction` curation — see [`carriers.md`](carriers.md)). That
-  rewrites non-whitespace bytes inside an inline `I:` field value, so its
+  rewrites non-whitespace bytes inside an `I:` field value or a `%%` line, so its
   losslessness rests on the same **runtime gate** `--auto-fix` uses for a
   `Structure` fix, not on construction: the migrated source must render
-  byte-identical MusicXML, or the whole migration is dropped and the source is
-  left alone. Nothing outside croma's `croma-*` namespace is touched, and the
+  byte-identical MusicXML, or the carriers of that tune are left alone. Nothing
+  outside croma's `croma-*` namespace is touched, and the
   respelling is done to the source text *before* the engine so the engine stays
   non-source-changing (it falls back to the raw line whenever its rebuild does
   not have the line's exact non-whitespace characters, which would otherwise
   silently revert the edit). Applying it in plain `format` too is what keeps
   `format` and `auto_fix` from disagreeing about whether a file needs changing.
-  The `%%croma-<name>` header vehicle is not respelled.
+  All three vehicles are respelled: `[I:croma-…]`, `I:croma-…` and
+  `%%croma-…`.
 
 - **`auto_fix`** (`--auto-fix`) — additionally applies a catalogue of safe
   curations that sanitise *loose* source into the canonical spelling the strict
@@ -81,6 +82,9 @@ are independent (in-process gate reuse vs. binary + regex pitch-seq) and agree:
 `10000 files, 0 notes_changed / 0 not_idempotent / 0 canonical_xml_changed`.
 
 ## Safety gates
+
+Each tune of a file is checked on its own; an edit in the file header is checked
+on every tune.
 
 Every curation declares the gate it must clear (`FixKind::gate()`). A candidate
 edit is applied to a trial string, re-checked, and kept only if its gate holds;

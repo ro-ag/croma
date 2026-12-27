@@ -114,6 +114,7 @@ use crate::parse::ParseReport;
 
 use roxmltree::{Document, Node, ParsingOptions};
 
+use super::harmony::parse_chord_symbol;
 use super::notation::tuplet_display_decoration_name;
 
 /// Sentinel span for every model field the reader cannot reconstruct from the
@@ -121,6 +122,10 @@ use super::notation::tuplet_display_decoration_name;
 /// span-agnostic). Equivalent to `Span::new(0, 0)`, written as a struct literal
 /// because `Span::new` is not `const`.
 const READER_SPAN: Span = Span { start: 0, end: 0 };
+
+/// The most `<part-group>`s read from one document, far more than a score has.
+/// Groups nest as deep as there are of them, and `%%score` is built recursively.
+const MAX_PART_GROUPS: usize = 256;
 
 /// Parse croma-emitted MusicXML back into a [`Score`].
 ///
@@ -197,7 +202,10 @@ impl Reader {
         }
 
         let mut score = empty_score(Vec::new());
-        score.divisions = self.read_divisions(root).unwrap_or(score.divisions);
+        let (default_divisions, common_divisions) = self
+            .read_divisions(root)
+            .unwrap_or((score.divisions, score.divisions));
+        score.divisions = common_divisions;
         self.read_metadata(root, &mut score.metadata);
         // `<key>`/`<time>` are score-level: the writer emits them from
         // `score.metadata.{key,meter}` into the FIRST measure's `<attributes>`
@@ -221,7 +229,7 @@ impl Reader {
         for (part_index, part_node) in children_named(root, "part").enumerate() {
             let outcome = self.read_part(
                 part_node,
-                score.divisions,
+                default_divisions,
                 &part_list_result.entries,
                 part_index == 0,
                 header_key.as_ref(),
@@ -261,15 +269,27 @@ impl Reader {
         score
     }
 
-    /// The score-default `<divisions>` (first in document order). Used only as
-    /// the fallback granularity for [`Score::divisions`]; per-part decoding reads
-    /// each part's own `<divisions>` (issue #239 — a multi-part score may carry a
-    /// different value per part, e.g. Fauré's voice=48 vs piano=8).
-    fn read_divisions(&mut self, root: Node<'_, '_>) -> Option<u32> {
-        descendants_named(root, "divisions")
+    /// The score's divisions: the first value, which a part that states none is read
+    /// with, and the one everything is written with, which fits every value used. A
+    /// part that states its own is read with that (issue #239 — e.g. Fauré's
+    /// voice=48 vs piano=8).
+    fn read_divisions(&mut self, root: Node<'_, '_>) -> Option<(u32, u32)> {
+        let values: std::collections::BTreeSet<u32> = descendants_named(root, "divisions")
+            .filter_map(node_text)
+            .filter_map(|text| text.parse().ok())
+            .filter(|value| *value > 0)
+            .collect();
+        let first = descendants_named(root, "divisions")
             .next()
             .and_then(|node| parse_u32(self, node, "divisions"))
-            .filter(|value| *value > 0)
+            .filter(|value| *value > 0);
+        let largest = values.last().copied()?;
+        let common = values
+            .iter()
+            .try_fold(1, |common, value| crate::model::checked_lcm(common, *value))
+            .filter(|common| *common <= largest.max(MAX_COMMON_DIVISIONS))
+            .unwrap_or(largest);
+        Some((first.unwrap_or(common), common))
     }
 
     /// Read the score-level `<key>`/`<time>` from the first part's first
@@ -304,36 +324,38 @@ impl Reader {
             .and_then(|text| self.parse_i8(text, "fifths"))
             .unwrap_or(0);
 
-        // The writer interleaves the triple in document order; pair each
-        // `<key-step>` with the `<key-accidental>` that follows it (preferred, as
-        // the exact inverse of `musicxml_name`), falling back to `<key-alter>`.
-        let mut explicit_accidentals = Vec::new();
-        let mut pending_step: Option<char> = None;
-        let mut pending_alter: Option<i8> = None;
+        // Each `<key-step>` has a `<key-alter>` and may have a `<key-accidental>`,
+        // which wins as the exact inverse of `musicxml_name`.
+        let mut explicit_accidentals: Vec<KeyAccidentalModel> = Vec::new();
+        let mut accidental_named = false;
         for child in element_children(key_node) {
             match child.tag_name().name() {
                 "key-step" => {
-                    pending_step = node_text(child).and_then(|text| text.chars().next());
-                    pending_alter = None;
-                }
-                "key-alter" => {
-                    pending_alter =
-                        node_text(child).and_then(|text| self.parse_i8(text, "key-alter"));
-                }
-                "key-accidental" => {
-                    if let Some(step) = pending_step {
-                        let accidental = node_text(child)
-                            .and_then(|name| self.accidental_from_name(name))
-                            .or_else(|| pending_alter.and_then(Accidental::from_alter))
-                            .unwrap_or(Accidental::Natural);
+                    accidental_named = false;
+                    if let Some(step) = node_text(child).and_then(|text| text.chars().next()) {
                         explicit_accidentals.push(KeyAccidentalModel {
                             step,
-                            accidental,
+                            accidental: Accidental::Natural,
                             source_span: READER_SPAN,
                         });
                     }
-                    pending_step = None;
-                    pending_alter = None;
+                }
+                name @ ("key-alter" | "key-accidental") => {
+                    let accidental = node_text(child).and_then(|text| {
+                        if name == "key-alter" {
+                            self.parse_alter(text, name)
+                                .and_then(Accidental::from_alter)
+                        } else {
+                            self.accidental_from_name(text)
+                        }
+                    });
+                    if let (Some(entry), Some(accidental)) =
+                        (explicit_accidentals.last_mut(), accidental)
+                        && !accidental_named
+                    {
+                        entry.accidental = accidental;
+                        accidental_named = name == "key-accidental";
+                    }
                 }
                 _ => {}
             }
@@ -426,7 +448,7 @@ impl Reader {
     fn read_clef(&mut self, attributes: Node<'_, '_>) -> Option<TextLine> {
         let clef_node = child_element(attributes, "clef")?;
         let sign = child_text(clef_node, "sign").unwrap_or("G");
-        let line = child_text(clef_node, "line").unwrap_or("2");
+        let line = child_text(clef_node, "line").unwrap_or_else(|| default_clef_line(sign));
         let octave_change = child_text(clef_node, "clef-octave-change")
             .and_then(|text| self.parse_i8(text, "clef-octave-change"))
             .unwrap_or(0);
@@ -449,7 +471,7 @@ impl Reader {
                 .and_then(|raw| raw.trim().parse::<u32>().ok())
                 .unwrap_or(1);
             let sign = child_text(clef_node, "sign").unwrap_or("G");
-            let line = child_text(clef_node, "line").unwrap_or("2");
+            let line = child_text(clef_node, "line").unwrap_or_else(|| default_clef_line(sign));
             let octave_change = child_text(clef_node, "clef-octave-change")
                 .and_then(|text| self.parse_i8(text, "clef-octave-change"))
                 .unwrap_or(0);
@@ -461,23 +483,45 @@ impl Reader {
         clefs
     }
 
-    /// Invert `<transpose><chromatic>n` -> `midi_transpose = Some(n)`. The writer
+    /// Invert `<transpose><chromatic>n` -> `midi_transpose = Some(n)`, with twelve
+    /// semitones more for each `<octave-change>`. The writer
     /// emits one `<transpose>` per part from the first voice that has either a
     /// `transpose=` property (ABC text, not in the XML) or `midi_transpose`;
     /// reconstructing `midi_transpose` reproduces the element on re-write.
     fn read_transpose(&mut self, attributes: Node<'_, '_>) -> Option<i16> {
         let transpose_node = child_element(attributes, "transpose")?;
-        let chromatic = child_text(transpose_node, "chromatic")?;
-        match chromatic.parse::<i16>() {
-            Ok(value) => Some(value),
-            Err(_) => {
-                self.warn(
-                    "musicxml.read.invalid_chromatic",
-                    format!("<chromatic> `{chromatic}` is not an i16; transpose ignored"),
-                );
-                None
-            }
+        let chromatic = child_text(transpose_node, "chromatic");
+        let octaves = child_text(transpose_node, "octave-change");
+        if chromatic.is_none() && octaves.is_none() {
+            return None;
         }
+        let chromatic =
+            chromatic.map_or(Some(0), |text| self.parse_semitones(text, "chromatic"))?;
+        let octaves =
+            octaves.map_or(Some(0), |text| self.parse_semitones(text, "octave-change"))?;
+        let total = i32::from(octaves) * 12 + i32::from(chromatic);
+        i16::try_from(total).ok()
+    }
+
+    /// A transposition amount: a MusicXML decimal, kept in whole semitones.
+    fn parse_semitones(&mut self, text: &str, label: &str) -> Option<i16> {
+        let trimmed = text.trim();
+        let value = trimmed.parse::<f64>().unwrap_or(f64::NAN);
+        let rounded = value.round();
+        if !(rounded >= f64::from(i16::MIN) && rounded <= f64::from(i16::MAX)) {
+            self.warn(
+                "musicxml.read.invalid_chromatic",
+                format!("<{label}> `{trimmed}` is not an i16; transpose ignored"),
+            );
+            return None;
+        }
+        if value != rounded {
+            self.warn(
+                "musicxml.read.fractional_transpose",
+                format!("<{label}> `{trimmed}` is not a whole number; rounded to {rounded}"),
+            );
+        }
+        Some(rounded as i16)
     }
 
     /// Parse a signed integer that fits in `i8` (`<fifths>`, `<key-alter>`,
@@ -657,6 +701,17 @@ impl Reader {
                     let type_attr = child.attribute("type").unwrap_or_default();
                     let number = child.attribute("number").unwrap_or("1").to_owned();
                     match type_attr {
+                        "start" if groups_started >= MAX_PART_GROUPS => {
+                            if groups_started == MAX_PART_GROUPS {
+                                self.warn(
+                                    "musicxml.read.too_many_part_groups",
+                                    format!(
+                                        "only the first {MAX_PART_GROUPS} <part-group>s are read"
+                                    ),
+                                );
+                                groups_started += 1;
+                            }
+                        }
                         "start" => {
                             let symbol = child_text(child, "group-symbol").map(str::to_owned);
                             open_groups.push((number, symbol, Vec::new(), groups_started));
@@ -895,7 +950,7 @@ impl Reader {
         // export commonly declares a different divisions than the voice staff; the
         // global value shrank every piano duration by the divisions ratio.
         // `read_measure` further tracks any later mid-part redefinition.
-        let part_divisions = children_named(part_node, "measure")
+        let mut part_divisions = children_named(part_node, "measure")
             .next()
             .and_then(|measure| child_element(measure, "attributes"))
             .and_then(|attributes| read_attributes_divisions(self, attributes))
@@ -904,7 +959,11 @@ impl Reader {
         // Issue #267: a mid-measure `<clef number=N>` belongs to the voices on
         // staff N, so the staff -> voice routing must be known BEFORE the measures
         // are read (the per-voice `staff` assignment below happens after).
-        let staff_voices = staff_voice_map(part_node);
+        let part_voices = PartVoices {
+            primary: primary_voice(part_node),
+            by_staff: staff_voice_map(part_node),
+        };
+        let primary_voice = part_voices.primary.as_str();
 
         for (position, measure_node) in children_named(part_node, "measure").enumerate() {
             let measure_id = self.read_measure_id(measure_node, position);
@@ -920,13 +979,15 @@ impl Reader {
                 measure_id,
                 capture_header,
                 is_part_first_measure,
-                &staff_voices,
+                &part_voices,
             );
+            // A redefinition holds until the next one, not just for its measure.
+            part_divisions = outcome.divisions;
             if header_tempo.is_none() {
                 header_tempo = outcome.header_tempo;
             }
 
-            // The PRIMARY voice (`"1"`) is canonical: it gets a [`Measure`] for
+            // The PRIMARY voice (the part's lowest, mostly `"1"`) is canonical: it gets a [`Measure`] for
             // EVERY `<measure>` element — including a content-less trailing bar —
             // so the part's measure list (and thus the writer's measure count) is
             // preserved exactly. It also carries the measure skeleton
@@ -934,10 +995,9 @@ impl Reader {
             // voice's measure via a deduping union; attaching it to one voice
             // avoids double-emission. Extra voices get a minimal measure only in
             // the measures where they actually have content.
-            const PRIMARY_VOICE: &str = "1";
             let mut primary_measure: Option<VoiceMeasure> = None;
             for (voice, voice_measure) in outcome.voices {
-                if voice == PRIMARY_VOICE {
+                if voice == primary_voice {
                     primary_measure = Some(voice_measure);
                     continue;
                 }
@@ -965,7 +1025,7 @@ impl Reader {
                 Some(vm) => (vm.events, vm.expected_duration, vm.actual_duration),
                 None => (Vec::new(), None, Fraction::zero()),
             };
-            let primary = voice_accumulator(&mut voice_accumulators, PRIMARY_VOICE);
+            let primary = voice_accumulator(&mut voice_accumulators, primary_voice);
             primary.events.extend(events);
             primary.measures.push(Measure {
                 expected_duration: expected,
@@ -1005,6 +1065,16 @@ impl Reader {
         // parts (the only shape croma's own writer emits) keep `staves_count == 1`
         // and the original single-staff path below, so the self-loop is unaffected.
         let staves_count = header_attributes.map(read_staves_count).unwrap_or(1);
+        if let Some(declared) = header_attributes.and_then(declared_staves)
+            && declared > MAX_PART_STAVES
+        {
+            self.warn(
+                "musicxml.read.staves_out_of_range",
+                format!(
+                    "<staves> `{declared}` is above the supported {MAX_PART_STAVES}; read as {MAX_PART_STAVES}"
+                ),
+            );
+        }
         let staff_clefs = header_attributes
             .map(|attributes| self.read_staff_clefs(attributes))
             .unwrap_or_default();
@@ -1017,10 +1087,15 @@ impl Reader {
         // Order voices by their numeric `<voice>` value so `<voice>1` ->
         // `part.voices[0]` (numbered `0 + 1` on re-write). A part with no notes at
         // all still reconstructs a single empty voice so the writer emits a part.
-        voice_accumulators.sort_by_key(|accumulator| parse_voice_number(&accumulator.voice));
+        voice_accumulators.sort_by_key(|accumulator| {
+            (
+                accumulator.voice != primary_voice,
+                parse_voice_number(&accumulator.voice),
+            )
+        });
         if voice_accumulators.is_empty() {
             voice_accumulators.push(VoiceAccumulator {
-                voice: "1".to_owned(),
+                voice: primary_voice.to_owned(),
                 events: Vec::new(),
                 measures: Vec::new(),
             });
@@ -1136,7 +1211,7 @@ impl Reader {
         measure_id: MeasureId,
         capture_header_tempo: bool,
         is_part_first_measure: bool,
-        staff_voices: &std::collections::BTreeMap<u32, String>,
+        part_voices: &PartVoices,
     ) -> MeasureOutcome {
         // S6d: the writer interleaves a part's multiple voices with `<backup>`
         // and a per-sequence `<voice>` number. MusicXML cursor motion is global
@@ -1155,7 +1230,7 @@ impl Reader {
         // score-global value; the caller passes this part's starting divisions.
         let mut divisions = divisions;
         let mut voices: Vec<(String, VoiceMeasureState)> = Vec::new();
-        let mut current_voice: String = "1".to_owned();
+        let mut current_voice: String = part_voices.primary.clone();
         let mut pending_sequence_backup: Option<Fraction> = None;
         let mut cursor = Fraction::zero();
         // The header tempo (`write_initial_directions`) is the FIRST voice-less
@@ -1298,9 +1373,11 @@ impl Reader {
                     // `<direction>`s and `<note>`. Buffer it onto the owning
                     // voice's `pending` so it flushes (chord_symbols first) onto
                     // the next event. A `<harmony>` carries no `<voice>`; it
-                    // belongs to the active region's voice.
+                    // belongs to the note it stands before, else to the active
+                    // region's voice.
                     if let Some(symbol) = self.read_harmony(child) {
-                        let state = voice_state_at(&mut voices, &current_voice, cursor);
+                        let owner = next_note_voice(child).unwrap_or_else(|| current_voice.clone());
+                        let state = voice_state_at(&mut voices, &owner, cursor);
                         // S6e: anchor a new pending run at the current event index
                         // (document order) before buffering, so a surviving run
                         // becomes a Spacer in the right place vs same-onset changes.
@@ -1308,10 +1385,15 @@ impl Reader {
                         state.pending.chord_symbols.push(symbol);
                     }
                 }
-                "direction" => {
+                "direction" | "sound" => {
                     let mut tempo_to_apply = None;
                     let mut event_attachments = None;
-                    match self.read_direction(child) {
+                    let parsed = if child.tag_name().name() == "sound" {
+                        self.read_measure_sound(child)
+                    } else {
+                        self.read_direction(child)
+                    };
+                    match parsed {
                         ParsedDirection::Tempo(tempo) => tempo_to_apply = Some(tempo),
                         ParsedDirection::TempoAndEvent(tempo, attachments) => {
                             tempo_to_apply = Some(tempo);
@@ -1419,7 +1501,17 @@ impl Reader {
                             cursor,
                             &mut state.cursor_restore_base,
                         );
-                        state.max_cursor = max_fraction(state.max_cursor, cursor);
+                        // The gap belongs to the voice it names or, after a
+                        // `<backup>`, to the one whose notes come next.
+                        let owner = child_text(child, "voice")
+                            .map(str::to_owned)
+                            .or_else(|| next_note_voice(child))
+                            .unwrap_or_else(|| current_voice.clone());
+                        if let Some((_, state)) =
+                            voices.iter_mut().find(|(voice, _)| *voice == owner)
+                        {
+                            state.max_cursor = max_fraction(state.max_cursor, cursor);
+                        }
                     }
                 }
                 "backup" => {
@@ -1480,7 +1572,7 @@ impl Reader {
                             cursor,
                             &mut voices,
                             &current_voice,
-                            staff_voices,
+                            &part_voices.by_staff,
                         );
                         // S6b×S5a: the writer emits a true HEADER tempo
                         // (`write_initial_directions`) BEFORE any measure-sequence
@@ -1615,6 +1707,7 @@ impl Reader {
 
         MeasureOutcome {
             voices: voice_measures,
+            divisions,
             header_tempo,
             measure: Measure {
                 id: measure_id,
@@ -1724,7 +1817,7 @@ impl Reader {
     /// rather than `None` — `clef_model` re-maps `"treble"` to the same G/2 element.
     fn read_clef_change(&mut self, clef_node: Node<'_, '_>) -> ClefChangeModel {
         let sign = child_text(clef_node, "sign").unwrap_or("G");
-        let line = child_text(clef_node, "line").unwrap_or("2");
+        let line = child_text(clef_node, "line").unwrap_or_else(|| default_clef_line(sign));
         let octave_change = child_text(clef_node, "clef-octave-change")
             .and_then(|text| self.parse_i8(text, "clef-octave-change"))
             .unwrap_or(0);
@@ -1853,20 +1946,41 @@ impl Reader {
     /// [`RepeatEndingModel`]. Inverse of the writer's `ending_display` +
     /// `unique_endings`:
     ///
-    /// - a text-bearing `<ending>` (the writer emits the source label as element
-    ///   text, with `number="33"`) → a single [`RepeatEndingPartModel::Text`]; the
-    ///   `number` is regenerated from the `Text` variant on re-write, so it is not
-    ///   read.
+    /// - a label the writer emitted as element text with `number="33"` → a single
+    ///   [`RepeatEndingPartModel::Text`]; so is one whose `number` is no list.
     /// - otherwise the `number` attribute is a comma-separated pass list: each
     ///   `"s-e"` token → [`RepeatEndingPartModel::Range`], each plain `"n"` token →
     ///   [`RepeatEndingPartModel::Single`]. An unparsable list warns and yields
     ///   `None` (no bracket is fabricated).
     fn read_ending(&mut self, ending: Node<'_, '_>) -> Option<RepeatEndingModel> {
-        // A non-empty text body is a `["label"` ending; the label is the source.
+        // The text is how the bracket is labelled, the number which passes it is
+        // for: only a label without a usable number stands for itself.
         if let Some(text) = node_text(ending) {
+            let passes = ending
+                .attribute("number")
+                .and_then(ending_parts)
+                .filter(|parts| *parts != [RepeatEndingPartModel::Single(33)]);
+            let endings = match passes {
+                None => vec![RepeatEndingPartModel::Text(text.to_owned())],
+                Some(passes) => match ending_parts(text.trim_end_matches('.')) {
+                    // `1-3` over `1,2,3`: the same passes, as written.
+                    Some(written) if ending_passes(&written) == ending_passes(&passes) => written,
+                    Some(_) | None => {
+                        if text.chars().any(char::is_alphabetic) {
+                            self.warn(
+                                "musicxml.read.ending_label",
+                                format!(
+                                    "<ending> label `{text}` is not kept; its number names the ending"
+                                ),
+                            );
+                        }
+                        passes
+                    }
+                },
+            };
             return Some(RepeatEndingModel {
                 span: READER_SPAN,
-                endings: vec![RepeatEndingPartModel::Text(text.to_owned())],
+                endings,
             });
         }
 
@@ -2085,7 +2199,7 @@ impl Reader {
             });
         let display_duration = self.read_note_type_fraction(note_node);
         let mut decorations = Vec::new();
-        if let Some(notations) = child_element(note_node, "notations") {
+        for notations in children_named(note_node, "notations") {
             self.read_decorations(notations, &mut decorations);
         }
         Some(GraceNoteEvent {
@@ -2102,10 +2216,8 @@ impl Reader {
     /// `<slur>` half of [`MusicXmlWriter::write_notations`]. Decorations are read
     /// separately by [`Reader::read_grace_note`].
     fn read_grace_slurs(&mut self, note_node: Node<'_, '_>) -> Vec<SlurAttachment> {
-        let Some(notations) = child_element(note_node, "notations") else {
-            return Vec::new();
-        };
-        children_named(notations, "slur")
+        children_named(note_node, "notations")
+            .flat_map(|notations| children_named(notations, "slur"))
             .filter_map(|slur| self.read_slur(slur))
             .collect()
     }
@@ -2229,7 +2341,8 @@ impl Reader {
             instrument: self.read_note_instrument_ref(note_node),
             ..EventAttachments::default()
         };
-        let notations = child_element(note_node, "notations");
+        // A note can have several.
+        let notations: Vec<Node<'_, '_>> = children_named(note_node, "notations").collect();
 
         // Ties: the writer emits BOTH a `<note>`-level `<tie>` (no number) and a
         // `<notations>/<tied>` (with `number` = `pair_id` and optional dotted
@@ -2237,11 +2350,9 @@ impl Reader {
         // `ties` list from it; that one list re-emits both elements identically.
         // A file with `<tie>` but no `<tied>` (not croma's own output) falls back
         // to the `<note>`-level element.
-        if let Some(notations) = notations {
-            for tied in children_named(notations, "tied") {
-                if let Some(tie) = self.read_tie(tied) {
-                    attachments.ties.push(tie);
-                }
+        for tied in notations.iter().flat_map(|&n| children_named(n, "tied")) {
+            if let Some(tie) = self.read_tie(tied) {
+                attachments.ties.push(tie);
             }
         }
         if attachments.ties.is_empty() {
@@ -2252,15 +2363,13 @@ impl Reader {
             }
         }
 
-        if let Some(notations) = notations {
-            // Slurs: `pair_id = number` so the writer's `SlurNumbers::number_for`
-            // re-derives the same `number` (its `preferred = pair_id`). Distinct
-            // numbers for overlapping/nested slurs therefore become distinct
-            // pair_ids, exactly reproduced on re-write.
-            for slur in children_named(notations, "slur") {
-                if let Some(slur) = self.read_slur(slur) {
-                    attachments.slurs.push(slur);
-                }
+        // Slurs: `pair_id = number` so the writer's `SlurNumbers::number_for`
+        // re-derives the same `number` (its `preferred = pair_id`). Distinct
+        // numbers for overlapping/nested slurs therefore become distinct
+        // pair_ids, exactly reproduced on re-write.
+        for slur in notations.iter().flat_map(|&n| children_named(n, "slur")) {
+            if let Some(slur) = self.read_slur(slur) {
+                attachments.slurs.push(slur);
             }
         }
 
@@ -2268,19 +2377,17 @@ impl Reader {
         // open-tuplet state across the measure.
         let time_modification = self.read_time_modification_ratio(note_node);
         let tuplet_elements: Vec<(TupletRole, u32)> = notations
-            .map(|notations| {
-                children_named(notations, "tuplet")
-                    .filter_map(|tuplet| self.read_tuplet_marker(tuplet))
-                    .collect()
-            })
-            .unwrap_or_default();
+            .iter()
+            .flat_map(|&n| children_named(n, "tuplet"))
+            .filter_map(|tuplet| self.read_tuplet_marker(tuplet))
+            .collect();
         attachments.tuplets =
             open_tuplets.resolve(self, &tuplet_elements, time_modification, events);
 
         // Decorations: invert the writer's `decoration_notation` name map from
         // the grouped `<ornaments>`/`<technical>`/`<articulations>` blocks and
         // the bare `<fermata>`/`<arpeggiate>` elements.
-        if let Some(notations) = notations {
+        for notations in notations {
             self.read_tuplet_display_carriers(notations, &mut attachments.decorations);
             self.read_decorations(notations, &mut attachments.decorations);
         }
@@ -2430,6 +2537,20 @@ impl Reader {
         }
     }
 
+    /// A `<sound tempo>` that stands in the measure on its own, which is how the
+    /// writer states a playback tempo that has nothing to print.
+    fn read_measure_sound(&mut self, sound: Node<'_, '_>) -> ParsedDirection {
+        match self.read_sound_tempo_beat(sound) {
+            Some(beat) => ParsedDirection::Tempo(TempoModel {
+                text: None,
+                beat: Some(beat),
+                beat_role: TempoBeatRole::PlaybackSoundOnly,
+                source_span: READER_SPAN,
+            }),
+            None => ParsedDirection::Ignored,
+        }
+    }
+
     /// Invert [`MusicXmlWriter::write_tempo_direction`]: reconstruct a
     /// [`TempoModel`] from a tempo `<direction>`. Returns `None` when the
     /// direction is not a tempo (so the caller treats it as a plain words /
@@ -2444,12 +2565,17 @@ impl Reader {
     ///   `tempo.text`-only `TempoModel`, beat `None`. The reader recovers `text`
     ///   and leaves `beat = None`.
     ///
-    /// Voice-bearing `<words>` are regular annotations. A `<metronome>` whose
+    /// Voice-bearing `<words>` on their own are regular annotations. A `<metronome>` whose
     /// `<beat-unit>`/`<per-minute>` cannot be parsed yields `None`.
     fn read_tempo_direction(&mut self, direction: Node<'_, '_>) -> Option<TempoModel> {
-        // A voice-bearing direction is never a tempo (tempo directions carry no
-        // `<voice>`); bail so it is reconstructed as an annotation/decoration.
-        if child_element(direction, "voice").is_some() {
+        // With a `<voice>`, words alone are an annotation; only a metronome or a
+        // playback tempo makes the direction a tempo.
+        if child_element(direction, "voice").is_some()
+            && descendants_named(direction, "metronome").next().is_none()
+            && child_element(direction, "sound")
+                .and_then(|sound| sound.attribute("tempo"))
+                .is_none()
+        {
             return None;
         }
         // The tempo words (if any) are the voice-less direction's `<words>`.
@@ -2484,15 +2610,11 @@ impl Reader {
 
         // No metronome: foreign MusicXML often carries playback tempo only as
         // `<sound tempo="...">`. Project that to ABC's quarter-note `Q:` form.
-        if child_element(direction, "sound").is_some() {
-            let text = words();
-            let beat = sound_beat;
-            if beat.is_none() && text.is_none() {
-                return None;
-            }
+        // Any other `<sound>` leaves the words what they are without it.
+        if sound_beat.is_some() {
             return Some(TempoModel {
-                text,
-                beat,
+                text: words(),
+                beat: sound_beat,
                 beat_role: TempoBeatRole::PlaybackSoundOnly,
                 source_span: READER_SPAN,
             });
@@ -2603,9 +2725,9 @@ impl Reader {
     /// symbol's `<harmony>` (`<root>`, `<kind text="…">`, optional `<bass>`,
     /// `<degree>`s) from the ABC chord-symbol *string*, and crucially preserves
     /// that exact original string as the `<kind text="…">` attribute. The reader
-    /// reconstructs croma-owned `<kind text>` directly when it starts with a
-    /// complete ABC chord root. Foreign MusicXML also uses `text` as a quality
-    /// suffix (`text="dim"`, `text="7"`) while the root lives in `<root>`; those
+    /// reconstructs croma-owned `<kind text>` directly when it is a complete ABC
+    /// chord symbol on the same root. Foreign MusicXML also uses `text` as a quality
+    /// suffix (`text="Dim"`, `text="7"`) while the root lives in `<root>`; those
     /// must be synthesised from the tree so ABC receives a complete playable chord
     /// symbol. (The writer only ever emits `<harmony>` when the string parses as a
     /// chord; a non-chord string is emitted as a `<direction><words>` instead, which
@@ -2625,7 +2747,8 @@ impl Reader {
         let kind_text = child_element(harmony, "kind").and_then(|kind| kind.attribute("text"));
         let (text, musicxml_harmony_text) = match kind_text {
             Some(text)
-                if starts_with_abc_chord_root(text) || child_element(harmony, "root").is_none() =>
+                if child_element(harmony, "root").is_none()
+                    || is_chord_symbol_of(text, harmony) =>
             {
                 (text.to_owned(), HarmonyKindText::AbcNative)
             }
@@ -2726,8 +2849,25 @@ impl Reader {
         // degrees as the bare (optionally accidentalled) digit, mirror an explicit
         // alter as the accidental, and skip a `subtract` (croma's forward grammar
         // has no removal token — dropping it keeps the string parseable and stable).
-        for degree in element_children(harmony).filter(|n| n.tag_name().name() == "degree") {
-            self.append_chord_degree(&mut symbol, degree);
+        let quality_end = symbol.len();
+        let degrees: Vec<String> = children_named(harmony, "degree")
+            .filter_map(|degree| self.chord_degree(degree))
+            .collect();
+        symbol.push_str(&degrees.concat());
+        // A degree right after the root or the quality can read as part of it:
+        // `F#11` is F sharp, `C9` a ninth chord. A space, and `=` for a degree
+        // without an accidental, keep them apart: `F #11`, `C =9`.
+        let reads_back = parse_chord_symbol(&symbol).is_some_and(|chord| {
+            (chord.root_step, chord.root_alter, chord.degrees.len())
+                == (root_step, root_alter, degrees.len())
+        });
+        if !reads_back && let Some(first) = degrees.first() {
+            symbol.truncate(quality_end);
+            symbol.push(' ');
+            if first.starts_with(|ch: char| ch.is_ascii_digit()) {
+                symbol.push('=');
+            }
+            symbol.push_str(&degrees.concat());
         }
 
         // The slash bass, appended last so `parse_chord_symbol` splits it off the
@@ -2746,23 +2886,20 @@ impl Reader {
         Some(symbol)
     }
 
-    /// R2c: append one `<degree>` to a synthesised chord-symbol string, mirroring
-    /// the writer's `parse_chord_degree` token (`[#=b]?digit`). `add`/`alter` emit
+    /// R2c: one `<degree>` of a synthesised chord-symbol string, mirroring the
+    /// writer's `parse_chord_degree` token (`[#=b]?digit`). `add`/`alter` emit
     /// the (optionally accidentalled) value; `subtract` is dropped (no forward
     /// removal syntax) so the string stays round-trip-stable.
-    fn append_chord_degree(&mut self, symbol: &mut String, degree: Node<'_, '_>) {
+    fn chord_degree(&mut self, degree: Node<'_, '_>) -> Option<String> {
         let degree_type = child_text(degree, "degree-type").unwrap_or("add");
         if degree_type == "subtract" {
-            return;
+            return None;
         }
-        let Some(value) = child_text(degree, "degree-value") else {
-            return;
-        };
+        let value = child_text(degree, "degree-value")?;
         let alter = child_text(degree, "degree-alter")
             .and_then(|text| self.parse_alter(text, "degree-alter"))
             .unwrap_or(0);
-        symbol.push_str(degree_accidental(alter));
-        symbol.push_str(value.trim());
+        Some(format!("{}{}", degree_accidental(alter), value.trim()))
     }
 
     /// S5b: invert [`MusicXmlWriter::write_lyrics`] + `syllabic_for_lyric` for one
@@ -2829,7 +2966,7 @@ impl Reader {
             // must round-trip byte-for-byte; trimming would drop it.
             out.push(AlignedLyric {
                 verse,
-                text: raw_text(text_node).to_owned(),
+                text: elided_lyric_text(lyric, text_node),
                 span: READER_SPAN,
                 control: LyricControl::Syllable,
                 same_note_extend: child_element(lyric, "extend").is_some(),
@@ -2838,8 +2975,9 @@ impl Reader {
             // lyrics carry a trailing Hyphen; reconstruct it so the same syllabic
             // is re-derived. The Hyphen's text is never emitted (the writer skips
             // Hyphen controls), so the canonical "-" is idempotence-invisible.
+            // Of several elided syllables the last one goes on.
             if matches!(
-                child_text(lyric, "syllabic"),
+                children_named(lyric, "syllabic").last().and_then(node_text),
                 Some("begin") | Some("middle")
             ) {
                 out.push(AlignedLyric {
@@ -3577,8 +3715,18 @@ fn build_score_text(
 /// started is outermost), so neither is lost and the relation stays a tree.  Empty
 /// groups have no parent and are never rendered.
 fn group_parents(groups: &[PartGroupEntry]) -> Vec<Option<usize>> {
-    let contains = |outer: &PartGroupEntry, inner: &PartGroupEntry| {
-        inner.part_ids.iter().all(|id| outer.part_ids.contains(id))
+    // A group is an unbroken run of the part list, so one that has another's first
+    // and last part and is no shorter has them all.
+    let members: Vec<std::collections::HashSet<&str>> = groups
+        .iter()
+        .map(|group| group.part_ids.iter().map(String::as_str).collect())
+        .collect();
+    let contains = |outer: usize, inner: &PartGroupEntry| {
+        groups[outer].part_ids.len() >= inner.part_ids.len()
+            && [inner.part_ids.first(), inner.part_ids.last()]
+                .into_iter()
+                .flatten()
+                .all(|id| members[outer].contains(id.as_str()))
     };
     (0..groups.len())
         .map(|i| {
@@ -3590,7 +3738,7 @@ fn group_parents(groups: &[PartGroupEntry]) -> Vec<Option<usize>> {
                 .filter(|&j| {
                     let candidate = &groups[j];
                     j != i
-                        && contains(candidate, group)
+                        && contains(j, group)
                         && (candidate.part_ids.len() > group.part_ids.len()
                             // Same parts: only a group started earlier encloses.
                             || candidate.start_order < group.start_order)
@@ -3733,6 +3881,8 @@ struct PartOutcome {
 ///   sufficient and avoids double-emission.
 struct MeasureOutcome {
     voices: Vec<(String, VoiceMeasure)>,
+    /// The `<divisions>` in effect at the end of the measure.
+    divisions: u32,
     measure: Measure,
     /// The header tempo (S5a) when this measure was the header-eligible first
     /// measure of part 1 and a voice-less tempo direction preceded its first
@@ -3934,6 +4084,9 @@ struct OpenTuplet {
     number: u32,
     actual_notes: u32,
     normal_notes: u32,
+    /// Started on the same note as the tuplet around it, so that its ratio is not
+    /// known apart from the outer one's yet.
+    with_outer: bool,
 }
 
 /// Tracks the tuplets open across a measure so each note's
@@ -3954,7 +4107,49 @@ struct OpenTuplets {
     next_pair_id: u32,
 }
 
+/// `ratio` without `outer`: reduced when anything is taken out of it, and as it is
+/// when `outer` changes nothing or the result does not fit.
+fn ratio_quotient(ratio: (u32, u32), outer: (u32, u32)) -> (u32, u32) {
+    if outer.0 == outer.1 {
+        return ratio;
+    }
+    let actual = u64::from(ratio.0) * u64::from(outer.1);
+    let normal = u64::from(ratio.1) * u64::from(outer.0);
+    let divisor = crate::model::gcd_u64(actual, normal);
+    match (
+        u32::try_from(actual / divisor),
+        u32::try_from(normal / divisor),
+    ) {
+        (Ok(actual), Ok(normal)) if actual > 0 && normal > 0 => (actual, normal),
+        _ => ratio,
+    }
+}
+
 impl OpenTuplets {
+    /// Correct the stored ratios when a note in the one tuplet still open shows a
+    /// ratio other than the stored one: that was the composite of the outer tuplet
+    /// and an inner one that started on the same note.
+    fn recover_outer_ratio(&mut self, (actual, normal): (u32, u32), events: &mut [TimedEvent]) {
+        let [outer] = self.open.as_mut_slice() else {
+            return;
+        };
+        let composite = (outer.actual_notes, outer.normal_notes);
+        if composite == (actual, normal) {
+            return;
+        }
+        patch_tuplet_ratio(events, outer.pair_id, actual, normal);
+        // The inner one's events still hold the composite: inner = composite / outer.
+        patch_inner_tuplet_ratio(
+            events,
+            outer.pair_id,
+            composite.0,
+            composite.1,
+            actual,
+            normal,
+        );
+        (outer.actual_notes, outer.normal_notes) = (actual, normal);
+    }
+
     /// Resolve one note's tuplet attachments from its `<tuplet>` start/stop
     /// markers and composite `<time-modification>` ratio, mutating the open set.
     ///
@@ -3993,36 +4188,7 @@ impl OpenTuplets {
                 // and retroactively patch previously emitted attachments.
                 // Guard: only when exactly one tuplet is open (the inner
                 // already closed) and the ratios disagree.
-                if self.open.len() == 1 {
-                    let outer = &self.open[0];
-                    if outer.actual_notes != tm_actual || outer.normal_notes != tm_normal {
-                        // tm_actual/tm_normal IS the correct outer ratio; the
-                        // stored ratio is the composite (outer × inner).
-                        // inner = composite ÷ outer.
-                        let composite_actual = outer.actual_notes;
-                        let composite_normal = outer.normal_notes;
-                        let outer_pair_id = outer.pair_id;
-                        // Patch outer: every event bearing the outer pair_id
-                        // had the composite stored; correct it to the true
-                        // outer ratio.
-                        patch_tuplet_ratio(events, outer_pair_id, tm_actual, tm_normal);
-                        // Patch inner: every event bearing the composite
-                        // ratio (but NOT the outer pair_id) was the inner
-                        // tuplet emitted with the wrong composite. Rewrite
-                        // those to inner = composite / outer.
-                        patch_inner_tuplet_ratio(
-                            events,
-                            outer_pair_id,
-                            composite_actual,
-                            composite_normal,
-                            tm_actual,
-                            tm_normal,
-                        );
-                        // Update the live open-tuplet entry.
-                        self.open[0].actual_notes = tm_actual;
-                        self.open[0].normal_notes = tm_normal;
-                    }
-                }
+                self.recover_outer_ratio((tm_actual, tm_normal), events);
                 for open in &self.open {
                     out.push(TupletAttachment {
                         pair_id: open.pair_id,
@@ -4036,10 +4202,36 @@ impl OpenTuplets {
             return out;
         }
 
+        if let Some(ratio) = time_modification
+            && has_stop
+            && !has_start
+        {
+            // The outer tuplet may have no middle note after the inner one.
+            self.recover_outer_ratio(ratio, events);
+            // Tuplets that share their first and last note never show a ratio of
+            // their own: the outermost keeps the whole one.
+            let stops = markers.iter().filter(|(role, _)| *role == TupletRole::Stop);
+            if stops.count() == self.open.len() {
+                for open in self.open.iter_mut().filter(|open| open.with_outer) {
+                    (open.actual_notes, open.normal_notes) = (1, 1);
+                    patch_tuplet_ratio(events, open.pair_id, 1, 1);
+                }
+            }
+        }
+
+        // A note's `<time-modification>` is that of all its tuplets together, so
+        // what a new one adds is the ratio without those open before this note.
+        let already_open = self.open.len();
+        let own_ratio = time_modification.map(|ratio| {
+            self.open.iter().fold(ratio, |(actual, normal), outer| {
+                ratio_quotient((actual, normal), (outer.actual_notes, outer.normal_notes))
+            })
+        });
+        let first_new = self.next_pair_id;
         for (role, number) in markers {
             match role {
                 TupletRole::Start => {
-                    let (actual_notes, normal_notes) = time_modification.unwrap_or_else(|| {
+                    let (actual_notes, normal_notes) = own_ratio.unwrap_or_else(|| {
                         reader.warn(
                             "musicxml.read.tuplet_without_time_modification",
                             "<tuplet type=\"start\"> has no <time-modification>; treating as a \
@@ -4054,6 +4246,7 @@ impl OpenTuplets {
                         number: *number,
                         actual_notes,
                         normal_notes,
+                        with_outer: self.open.len() > already_open,
                     });
                     out.push(TupletAttachment {
                         pair_id,
@@ -4093,20 +4286,10 @@ impl OpenTuplets {
                 TupletRole::Continue => {}
             }
         }
-        // If a Stop was processed and there are still-open outer tuplets
-        // (the outer remains while the inner just closed), emit Continues for
-        // those outer tuplets. The writer stores these explicitly in the model
-        // (e.g. an inner-stop note carries both an inner Stop and an outer
-        // Continue), and `TimeModification::composite` over all of them
-        // produces the correct composite for re-emission.
-        //
-        // Guard: `!has_start` — a foreign note may carry both a `stop` for one
-        // tuplet AND a `start` for another (Sibelius/Finale dialect). In that
-        // case, the newly-opened tuplet is now in `self.open`; emitting a
-        // spurious Continue for it would corrupt its ratio. Only emit outer
-        // Continues when this note opens no new tuplet.
-        if has_stop && !has_start && time_modification.is_some() {
-            for open in &self.open {
+        // The note is also inside every tuplet that was open before it and still is.
+        // Those opened on this note already have their Start.
+        if time_modification.is_some() {
+            for open in self.open.iter().filter(|open| open.pair_id < first_new) {
                 out.push(TupletAttachment {
                     pair_id: open.pair_id,
                     actual_notes: open.actual_notes,
@@ -4148,7 +4331,7 @@ fn patch_tuplet_ratio(
 /// on both outer and inner when they were opened together (the writer emits the
 /// composite for all inner notes). `outer_actual/outer_normal` is the true outer
 /// ratio now known from the tail note. The inner ratio is `composite ÷ outer`.
-/// All events with pair_id ≠ `outer_pair_id` that currently carry the composite
+/// All events with pair_id > `outer_pair_id` that currently carry the composite
 /// ratio are the inner-tuplet attachments; rewrite them to the inner ratio.
 fn patch_inner_tuplet_ratio(
     events: &mut [TimedEvent],
@@ -4177,7 +4360,9 @@ fn patch_inner_tuplet_ratio(
     };
     for event in events.iter_mut().rev() {
         for tuplet in event.attachments.tuplets.iter_mut() {
-            if tuplet.pair_id != outer_pair_id
+            // Pair ids count up, so an inner tuplet has a greater one; earlier
+            // tuplets of the same ratio are none of the outer's.
+            if tuplet.pair_id > outer_pair_id
                 && tuplet.actual_notes == composite_actual
                 && tuplet.normal_notes == composite_normal
             {
@@ -4485,14 +4670,7 @@ fn max_fraction(left: Fraction, right: Fraction) -> Fraction {
 
 /// `left - right`, clamped at zero (durations are non-negative).
 fn subtract_fraction(left: Fraction, right: Fraction) -> Fraction {
-    let numerator = u64::from(left.numerator)
-        .saturating_mul(u64::from(right.denominator))
-        .saturating_sub(u64::from(right.numerator).saturating_mul(u64::from(left.denominator)));
-    let denominator = u64::from(left.denominator).saturating_mul(u64::from(right.denominator));
-    Fraction::new(
-        u32::try_from(numerator).unwrap_or(u32::MAX),
-        u32::try_from(denominator).unwrap_or(u32::MAX),
-    )
+    left.saturating_sub(right)
 }
 
 /// Map a numeric `<key-alter>` back to an [`Accidental`] (the fallback inverse
@@ -4527,10 +4705,11 @@ fn barline_kind_from(
     is_left: bool,
 ) -> Option<BarlineKind> {
     Some(match (bar_style, repeat_direction, is_left) {
-        // Forward repeat: a leading `|:` (always a left barline in the writer).
-        (Some("heavy-light"), Some("forward"), true) => BarlineKind::RepeatStart,
+        // The <repeat> decides; the <bar-style> next to it is optional and only
+        // says how the bar line looks.
+        (_, Some("forward"), _) => BarlineKind::RepeatStart,
         // Backward repeat: a `:|` close (right). RepeatBoth is decomposed to this.
-        (Some("light-heavy"), Some("backward"), _) => BarlineKind::RepeatEnd,
+        (_, Some("backward"), _) => BarlineKind::RepeatEnd,
         // Plain bar-styles with no repeat (all right barlines).
         (Some("light-light"), None, _) => BarlineKind::Double,
         (Some("light-heavy"), None, _) => BarlineKind::Final,
@@ -4554,11 +4733,23 @@ fn barline_kind_from(
 fn clef_text_from(sign: &str, line: &str, octave_change: i8) -> Option<String> {
     let base = match (sign.trim(), line.trim()) {
         ("F", "4") => "bass",
+        ("F", "1") => "bass1",
+        ("F", "2") => "bass2",
+        ("F", "3") => "bass3",
+        ("F", "5") => "bass5",
         ("C", "3") => "alto",
         ("C", "4") => "tenor",
+        ("C", "1") => "alto1",
+        ("C", "2") => "alto2",
+        ("C", "5") => "alto5",
+        ("G", "1") => "treble1",
+        ("G", "3") => "treble3",
+        ("G", "4") => "treble4",
+        ("G", "5") => "treble5",
         ("percussion", _) => "perc",
+        ("none", _) => "none",
         // Anything else (notably the default G/2) maps through `clef_model`'s
-        // final `else` arm to a treble G clef.
+        // final arm to a treble G clef.
         _ => "treble",
     };
     let suffix = match octave_change {
@@ -4758,10 +4949,44 @@ fn build_staves(count: u32, voices: &[Voice]) -> Vec<Staff> {
 /// grand staff (e.g. piano) whose voices route to different staves with their own
 /// clefs.
 fn read_staves_count(attributes: Node<'_, '_>) -> u32 {
-    child_text(attributes, "staves")
-        .and_then(|text| text.trim().parse::<u32>().ok())
-        .filter(|count| *count >= 1)
+    declared_staves(attributes)
         .unwrap_or(1)
+        .clamp(1, MAX_PART_STAVES)
+}
+
+/// The `<staves>` value as written.
+fn declared_staves(attributes: Node<'_, '_>) -> Option<u32> {
+    child_text(attributes, "staves")?.trim().parse().ok()
+}
+
+/// The largest common multiple of a score's `<divisions>` it is written with; past
+/// it, its largest value is kept and what does not fit is rounded with a warning.
+const MAX_COMMON_DIVISIONS: u32 = 1 << 20;
+
+/// The most staves one part is read with. Each costs memory and output of its
+/// own, and no instrument comes near this many.
+const MAX_PART_STAVES: u32 = 64;
+
+/// A part's `<voice>` numbers, known before its measures are read.
+struct PartVoices {
+    /// The voice that carries what belongs to the part as a whole.
+    primary: String,
+    /// See [`staff_voice_map`].
+    by_staff: std::collections::BTreeMap<u32, String>,
+}
+
+/// The lowest `<voice>` a part writes anything in, `"1"` when it names none. A
+/// part need not have a voice 1: an exporter may number voices across parts.
+fn primary_voice(part_node: Node<'_, '_>) -> String {
+    children_named(part_node, "measure")
+        .flat_map(element_children)
+        .filter_map(|child| match child.tag_name().name() {
+            "note" => Some(note_voice_number(child).unwrap_or_else(|| "1".to_owned())),
+            "direction" => direction_voice_number(child),
+            _ => None,
+        })
+        .min_by_key(|voice| parse_voice_number(voice))
+        .unwrap_or_else(|| "1".to_owned())
 }
 
 /// Issue #267: the voice that owns each staff of a grand-staff part — the
@@ -4804,6 +5029,25 @@ fn voice_staff_map(part_node: Node<'_, '_>) -> std::collections::BTreeMap<String
     map
 }
 
+/// The voice of the next note after `element`, when no `<backup>` comes first.
+fn next_note_voice(element: Node<'_, '_>) -> Option<String> {
+    element
+        .next_siblings()
+        .skip(1)
+        .take_while(|sibling| !sibling.has_tag_name("backup"))
+        .find(|sibling| sibling.has_tag_name("note"))
+        .and_then(note_voice_number)
+}
+
+/// The staff line of a `<clef>` that names none.
+fn default_clef_line(sign: &str) -> &'static str {
+    match sign {
+        "F" => "4",
+        "C" => "3",
+        _ => "2",
+    }
+}
+
 /// The `<divisions>` declared directly inside an `<attributes>` block, if valid
 /// (> 0). Issue #239: divisions is per-part / per-measure, so each `<attributes>`
 /// refreshes the value that subsequent `<duration>` integers decode against.
@@ -4840,6 +5084,58 @@ fn direction_voice_number(direction: Node<'_, '_>) -> Option<String> {
     child_text(direction, "voice").map(str::to_owned)
 }
 
+/// The text of a `<lyric>`: its first `<text>` and any elided to it on the same
+/// note, joined by what each `<elision>` shows (`‿` when it is empty).
+fn elided_lyric_text(lyric: Node<'_, '_>, first: Node<'_, '_>) -> String {
+    let mut text = raw_text(first).to_owned();
+    for child in element_children(lyric)
+        .skip_while(|child| *child != first)
+        .skip(1)
+    {
+        match child.tag_name().name() {
+            "elision" => text.push_str(match raw_text(child) {
+                "" => "\u{203f}",
+                elision => elision,
+            }),
+            "text" => text.push_str(raw_text(child)),
+            _ => {}
+        }
+    }
+    text
+}
+
+/// The passes named by an ending list such as `1,3-5`, or `None` when it is not
+/// one.
+fn ending_parts(list: &str) -> Option<Vec<RepeatEndingPartModel>> {
+    let number = |text: &str| text.trim().parse::<u32>().ok();
+    list.split(',')
+        .map(|token| match token.split_once('-') {
+            Some((start, end)) => Some(RepeatEndingPartModel::Range {
+                start: number(start)?,
+                end: number(end)?,
+            }),
+            None => number(token).map(RepeatEndingPartModel::Single),
+        })
+        .collect()
+}
+
+/// The first and last pass of each unbroken run, so `1-3` equals `1,2,3`.
+fn ending_passes(parts: &[RepeatEndingPartModel]) -> Vec<(u32, u32)> {
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for part in parts {
+        let (start, end) = match part {
+            RepeatEndingPartModel::Single(number) => (*number, *number),
+            RepeatEndingPartModel::Range { start, end } => (*start, *end),
+            RepeatEndingPartModel::Text(_) => continue,
+        };
+        match runs.last_mut() {
+            Some(run) if run.1.checked_add(1) == Some(start) => run.1 = end,
+            _ => runs.push((start, end)),
+        }
+    }
+    runs
+}
+
 /// S5a: collect the tempo label text from a voice-less direction. MusicXML
 /// producers sometimes split one label across multiple `<words>` siblings and
 /// can include whitespace-only placeholders; ABC has one quoted Q: text slot, so
@@ -4858,8 +5154,13 @@ fn tempo_words(direction: Node<'_, '_>) -> Option<String> {
     (!words.is_empty()).then_some(words.join(" "))
 }
 
-fn starts_with_abc_chord_root(text: &str) -> bool {
-    matches!(text.trim_start().chars().next(), Some('A'..='G'))
+/// Whether `text` is a whole chord symbol on the `<harmony>`'s own root, rather
+/// than the label of its quality (`Dim`, `Add9`).
+fn is_chord_symbol_of(text: &str, harmony: Node<'_, '_>) -> bool {
+    let root_step = child_element(harmony, "root")
+        .and_then(|root| child_text(root, "root-step"))
+        .and_then(first_upper_letter);
+    root_step.is_some() && super::harmony::chord_symbol_root(text) == root_step
 }
 
 /// S6d: the numeric value of a `<voice>` string for ordering. A non-numeric
@@ -4982,12 +5283,14 @@ pub fn complete_score_for_abc(score: &mut Score) {
     let header_key = score.metadata.key.clone();
     move_header_playback_tempo_to_first_voice(score);
     for part in &mut score.parts {
+        share_key_and_meter_for_abc(part);
         for voice in &mut part.voices {
             if let Some(key) = voice.initial_key.as_mut()
                 && key.display.is_empty()
             {
                 key.display = key_display_for_abc(key);
             }
+            drop_ties_to_another_pitch_for_abc(voice);
             renumber_voice_tuplet_pair_ids(voice);
             reproject_grace_slurs_for_abc(voice);
             reproject_zero_duration_prefixes_for_abc(voice);
@@ -5019,13 +5322,8 @@ fn complete_pitch_accidentals_for_abc(voice: &mut Voice, header_key: Option<&Key
     let mut current_measure: Option<u32> = None;
     let mut measure_accidentals: std::collections::BTreeMap<(char, i8), i8> =
         std::collections::BTreeMap::new();
-    // The measure-accidental ledger must key on the octave the ABC WRITER emits,
-    // because ABC accidental carry keys on the written letter+octave. The writer
-    // octave-shifts anchor notes (`to_abc::shifted`, subtracting this shift) but
-    // emits grace notes UNshifted, so anchors and grace at the same MODEL octave
-    // print at different written octaves. Subtracting the shift for anchors (and
-    // leaving grace as-is) keeps the simulated ledger in step with the emitted ABC.
-    let shift = crate::lower::voice::voice_octave_shift(&voice.properties);
+    // Keyed on the sounding octave, for main and grace notes alike, as the lowering
+    // of the emitted ABC keys its own ledger.
 
     for event in &mut voice.events {
         if current_measure != Some(event.measure.index) {
@@ -5048,7 +5346,7 @@ fn complete_pitch_accidentals_for_abc(voice: &mut Voice, header_key: Option<&Key
         match &mut event.kind {
             TimedEventKind::Note(note) => complete_note_accidental_for_abc(
                 note.pitch,
-                note.pitch.octave.saturating_sub(shift),
+                note.pitch.octave,
                 &mut note.written_accidental,
                 current_key.as_ref(),
                 &mut measure_accidentals,
@@ -5057,7 +5355,7 @@ fn complete_pitch_accidentals_for_abc(voice: &mut Voice, header_key: Option<&Key
                 for member in &mut chord.members {
                     complete_note_accidental_for_abc(
                         member.pitch,
-                        member.pitch.octave.saturating_sub(shift),
+                        member.pitch.octave,
                         &mut member.written_accidental,
                         current_key.as_ref(),
                         &mut measure_accidentals,
@@ -5292,6 +5590,176 @@ fn take_abc_prefix_attachments(attachments: &mut EventAttachments) -> EventAttac
     }
 }
 
+/// Give every voice of a part the part's key and meter changes.
+///
+/// A MusicXML `<key>` or `<time>` holds for the whole part and is stored where it
+/// was read, on one voice. In ABC each voice has its own, so the others get a copy
+/// at the same place.
+#[cfg(feature = "musicxml-reader")]
+fn share_key_and_meter_for_abc(part: &mut Part) {
+    let is_change = |event: &TimedEvent| {
+        matches!(
+            event.kind,
+            TimedEventKind::KeyChange(_) | TimedEventKind::MeterChange(_)
+        )
+    };
+    let same_kind = |left: &TimedEvent, right: &TimedEvent| {
+        std::mem::discriminant(&left.kind) == std::mem::discriminant(&right.kind)
+    };
+    if part.voices.len() < 2 {
+        return;
+    }
+
+    let initial_key = part
+        .voices
+        .iter()
+        .find_map(|voice| voice.initial_key.clone());
+    let initial_meter = part
+        .voices
+        .iter()
+        .find_map(|voice| voice.initial_meter.clone());
+    let mut changes: Vec<(u32, TimedEvent)> = part
+        .voices
+        .iter()
+        .flat_map(|voice| {
+            voice
+                .events
+                .iter()
+                .filter(|event| is_change(event))
+                .map(|event| (voice.staff.value, event.clone()))
+        })
+        .collect();
+    changes.sort_by(|(_, left), (_, right)| {
+        (left.measure.index.cmp(&right.measure.index)).then_with(|| {
+            if left.onset.less_than(right.onset) {
+                std::cmp::Ordering::Less
+            } else if right.onset.less_than(left.onset) {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+    });
+
+    for voice in &mut part.voices {
+        voice.initial_key = voice.initial_key.take().or_else(|| initial_key.clone());
+        voice.initial_meter = voice.initial_meter.take().or_else(|| initial_meter.clone());
+
+        let mut missing: Vec<TimedEvent> = Vec::new();
+        // Changes on the voice's own staff first, so that they win at one place.
+        let own_staff = |staff: &u32| *staff == voice.staff.value;
+        for (_, change) in (changes.iter().filter(|(staff, _)| own_staff(staff)))
+            .chain(changes.iter().filter(|(staff, _)| !own_staff(staff)))
+        {
+            let at_same_place = |event: &TimedEvent| {
+                event.measure.index == change.measure.index
+                    && event.onset == change.onset
+                    && same_kind(event, change)
+            };
+            if !voice.events.iter().any(at_same_place) && !missing.iter().any(at_same_place) {
+                missing.push(change.clone());
+            }
+        }
+        for mut change in missing {
+            // A voice has no measure where it has no notes. It gets an empty one, so
+            // that the change stays in its bar; after its last note it needs none.
+            let place = voice
+                .measures
+                .partition_point(|measure| measure.id.index < change.measure.index);
+            match voice.measures.get(place) {
+                None => continue,
+                Some(measure) if measure.id.index == change.measure.index => {}
+                Some(_) => {
+                    voice.measures.insert(place, empty_measure(change.measure));
+                    change.onset = Fraction::zero();
+                }
+            }
+            match &mut change.kind {
+                TimedEventKind::KeyChange(key) => key.preserve_restatement = false,
+                TimedEventKind::MeterChange(meter) => meter.preserve_restatement = false,
+                _ => {}
+            }
+            let position = voice
+                .events
+                .iter()
+                .position(|event| {
+                    event.measure.index > change.measure.index
+                        || (event.measure.index == change.measure.index
+                            && !event.onset.less_than(change.onset)
+                            && !is_change(event))
+                })
+                .unwrap_or(voice.events.len());
+            // A note held over the change is written whole before it.
+            if let Some(previous) = position.checked_sub(1).map(|index| &voice.events[index])
+                && previous.measure.index == change.measure.index
+            {
+                change.onset = max_fraction(
+                    change.onset,
+                    previous.onset.saturating_add(previous.duration),
+                );
+            }
+            voice.events.insert(position, change);
+        }
+    }
+}
+
+/// Drop a tie whose next note on that staff line has another accidental.
+///
+/// MusicXML can hold a tie that stops nowhere. In ABC the tie would carry its
+/// accidental over the bar line to the next note of that letter and octave.
+#[cfg(feature = "musicxml-reader")]
+fn drop_ties_to_another_pitch_for_abc(voice: &mut Voice) {
+    use std::collections::HashMap;
+
+    let starts = |attachments: &EventAttachments| {
+        (attachments.ties.iter()).any(|tie| tie.role == TieRole::Start)
+    };
+    let mut next: HashMap<(char, i8), i8> = HashMap::new();
+    for event in voice.events.iter_mut().rev() {
+        let is_loose = |pitch: &Pitch, next: &HashMap<(char, i8), i8>| {
+            (next.get(&(pitch.step, pitch.octave))).is_some_and(|alter| *alter != pitch.alter)
+        };
+        match &mut event.kind {
+            TimedEventKind::Note(note) => {
+                if starts(&event.attachments) && is_loose(&note.pitch, &next) {
+                    (event.attachments.ties).retain(|tie| tie.role != TieRole::Start);
+                }
+                next.insert((note.pitch.step, note.pitch.octave), note.pitch.alter);
+            }
+            TimedEventKind::Chord(chord) => {
+                for member in &mut chord.members {
+                    if starts(&member.attachments) && is_loose(&member.pitch, &next) {
+                        (member.attachments.ties).retain(|tie| tie.role != TieRole::Start);
+                    }
+                }
+                for member in &chord.members {
+                    let pitch = &member.pitch;
+                    next.insert((pitch.step, pitch.octave), pitch.alter);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(feature = "musicxml-reader")]
+fn empty_measure(id: MeasureId) -> Measure {
+    Measure {
+        id,
+        display_number: None,
+        source_span: READER_SPAN,
+        expected_duration: None,
+        actual_duration: Fraction::zero(),
+        multiple_rest: None,
+        pickup: false,
+        complete: true,
+        barlines: Vec::new(),
+        repeat_endings: Vec::new(),
+        repeat_ending_closes: Vec::new(),
+        overlays: Vec::new(),
+    }
+}
+
 /// Preserve MusicXML cursor gaps that ABC would otherwise collapse.
 ///
 /// The reader stores the MusicXML onset for every timed event, but `write_abc`
@@ -5373,10 +5841,14 @@ fn mark_clef_cursor_restore_for_abc(
     to: Fraction,
     cursor_restore_base: &mut Option<Fraction>,
 ) {
+    // Without a `<backup>` there is no cursor to restore: the `<forward>` leaves
+    // a gap after the clef.
+    let Some(base) = *cursor_restore_base else {
+        return;
+    };
     if !from.less_than(to) {
         return;
     }
-    let base = cursor_restore_base.unwrap_or(to);
     let pre_backup = subtract_fraction(base, from);
     let cursor_back = subtract_fraction(to, from);
     for event in events.iter_mut().rev() {

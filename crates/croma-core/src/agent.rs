@@ -1,5 +1,5 @@
 //! Agent help topics for croma's non-standard ABC notations (the
-//! `[I:croma-*]` / `%%croma-*` carriers), plus the standard directives agents
+//! `[I:cr <code>]` / `%%cr <code>` carriers), plus the standard directives agents
 //! routinely misuse (`%%score`). Exposed as data so a library user gets
 //! the same knowledge the `croma agent` CLI prints, without taking on a JSON or
 //! serde dependency — `croma-core` stays zero-dependency.
@@ -47,16 +47,16 @@ static TOPICS: &[AgentTopic] = &[
         id: r#"syntax"#,
         aliases: &[r#"carriers"#, r#"carrier"#, r#"annotations"#, r#"notation"#],
         category: r#"Basics"#,
-        summary: r#"the carrier convention: the two vehicles, key=value, compact codes, the -hex= rule"#,
+        summary: r#"the carrier convention: the two vehicles, the short codes, key=value, the -hex= rule"#,
         body: r#"croma round-trips MusicXML through ABC. ABC 2.1 cannot natively express every MusicXML fact, so croma stores those facts in namespaced **carriers** that ride inside the ABC text and are re-applied on the way back to MusicXML. Every other ABC tool ignores them, so the file stays playable in abc2midi / abcm2ps / abcjs while croma keeps full fidelity.
 
 Two vehicles:
-- inline `[I:croma-<name> k=v ...]` (or, for the seven coded carriers below — eight codes, since `croma-harmony-text` has two — the compact `[I:cr <code> ...]`) — anchored to the following note / chord / barline / `[M:]` / `[K:]`. The default; use it for per-note and per-measure facts.
-- header `%%croma-<name> ...` — anchored to a voice or the score. Use only for score/voice-level facts. **Never compacted** — headers always use the long name.
+- inline `[I:cr <code> k=v ...]` — anchored to the following note / chord / barline / `[M:]` / `[K:]`. The default; use it for per-note and per-measure facts.
+- header `%%cr <code> ...` — anchored to a voice or the score. Use only for score/voice-level facts.
 
-Fields are `key=value`, space-separated; double-quote a value with spaces (`name="Snare Drum"`). A boolean carrier carries no fields — the bare name is the flag (e.g. `[I:croma-musicxml-forward]`, or compact `[I:cr mf]`).
+Fields are `key=value`, space-separated; double-quote a value with spaces (`name="Snare Drum"`). A boolean carrier carries no fields — the bare code is the flag (e.g. `[I:cr mf]`).
 
-**Compact spelling.** croma writes the seven most frequent carriers compact by default (eight codes below — `croma-harmony-text` has two, `ht` and `htx`) — `[I:cr <code> ...]` instead of `[I:croma-<name> ...]` — because it is shorter (~14.5% smaller exported ABC). Write compact yourself; the old long spelling still reads (with a one-time deprecation warning per kind) until croma 2.0, and `croma fmt` migrates any long spelling it finds back to compact automatically.
+**Always write the short code.** croma does too. The old long spelling (`[I:croma-<name> ...]`, `%%croma-<name> ...`) still reads, with a one-time deprecation warning per kind, until croma 2.0, and `croma fmt` rewrites any it finds.
 
 | Code | Long name | Fields |
 |---|---|---|
@@ -64,12 +64,27 @@ Fields are `key=value`, space-separated; double-quote a value with spaces (`name
 | `ht` | `croma-harmony-text` | `ht text="..."` or `ht text-hex=...` |
 | `htx` | `croma-harmony-text` | `htx` (the textless flag; no fields) |
 | `le` | `croma-lyric-extend` | `le=<verse>` |
-| `mr` | `croma-meter-restatement` | `mr` (flag) |
-| `kr` | `croma-key-restatement` | `kr` (flag) |
-| `ec` | `croma-ending-close` | `ec t=<s\|d> l=<l\|r> n="..."` |
-| `mf` | `croma-musicxml-forward` | `mf` (flag) |
+| `mr` | `croma-meter-restatement` | `mr` (flag; no fields) |
+| `kr` | `croma-key-restatement` | `kr` (flag; no fields) |
+| `ec` | `croma-ending-close` | `ec t=<s\|d> l=<l\|r> n="..."` (`t`: `s`=stop, `d`=discontinue; `l`: `l`=left, `r`=right) |
+| `mf` | `croma-musicxml-forward` | `mf` (flag; no fields) |
+| `in` | `croma-musicxml-instrument` | as in the long form; always a `%%cr in …` line |
+| `ni` | `croma-note-instrument` | as in the long form |
+| `ld` | `croma-lyric-duplicate` | as in the long form |
+| `tp` | `croma-tempo` | as in the long form |
+| `st` | `croma-sound-tempo` | as in the long form |
+| `ik` | `croma-initial-key` | as in the long form |
+| `im` | `croma-initial-meter` | as in the long form |
+| `ts` | `croma-time-symbol` | as in the long form |
+| `sb` | `croma-musicxml-sequence-backup` | as in the long form |
+| `tu` | `croma-musicxml-tuplet` | as in the long form |
+| `ag` | `croma-after-grace` | `ag` (flag; no fields) |
+| `cc` | `croma-clef-cursor` | as in the long form |
+| `bs` | `croma-barline-style` | as in the long form |
+| `mn` | `croma-measure-number` | as in the long form |
+| `xs` | `croma-xvoice-slur` | as in the long form |
 
-The other 15 carriers (e.g. `croma-clef-cursor`, `croma-musicxml-tuplet`, `croma-xvoice-slur`) have no code and keep their long spelling; run `croma agent <topic>` for each one's syntax.
+Run `croma agent <topic>` for each one's syntax.
 
 The `-hex=` rule: inside an inline `[I:...]`, the characters `]`, `%`, and raw control characters break the ABC tokenizer. When a free-text value contains one, croma emits a hex variant of the field instead — `text="John"` becomes `text-hex=4a6f686e` (the UTF-8 bytes as lowercase hex). Header `%%` lines are line-level and do not need it.
 
@@ -107,6 +122,7 @@ Verify: `croma xml f.abc | grep -cE '<part id|<staves'` (here: six `<part id`, o
         id: r#"part-instrument"#,
         aliases: &[
             r#"croma-musicxml-instrument"#,
+            r#"in"#,
             r#"instrument-def"#,
             r#"midi-instrument"#,
             r#"drum-kit"#,
@@ -120,20 +136,24 @@ Vehicle: header `%%croma-musicxml-instrument` (one per declared instrument), pla
 Example:
 ```
 V:P1
-%%croma-musicxml-instrument id="P1-I1" name="Snare Drum" channel=10 midi-unpitched=39
+%%cr in id="P1-I1" name="Snare Drum" channel=10 midi-unpitched=39
 ```
 Verify: `croma xml f.abc | grep -E '<score-instrument|<midi-instrument'`"#,
     },
     AgentTopic {
         id: r#"note-instrument"#,
-        aliases: &[r#"croma-note-instrument"#, r#"per-note-instrument"#],
+        aliases: &[
+            r#"croma-note-instrument"#,
+            r#"ni"#,
+            r#"per-note-instrument"#,
+        ],
         category: r#"Instruments & chord symbols"#,
         summary: r#"which declared instrument sounds a single note"#,
         body: r#"Persists a per-note `<instrument id=.../>` reference — which of the part's declared instruments sounds this note (a multi-instrument part, e.g. a drum staff).
 
-Vehicle: inline `[I:croma-note-instrument id="..."]` before the note.
+Vehicle: inline `[I:cr ni id="..."]` before the note.
 
-Example: `[I:croma-note-instrument id="P1-I1"]C`
+Example: `[I:cr ni id="P1-I1"]C`
 
 Pair it with `croma agent part-instrument`, which declares the ids.
 Verify: `croma xml f.abc | grep '<instrument '`"#,
@@ -173,38 +193,38 @@ Verify: `croma xml f.abc | grep '<extend'`"#,
     },
     AgentTopic {
         id: r#"lyric-duplicate"#,
-        aliases: &[r#"croma-lyric-duplicate"#, r#"same-note-syllable"#],
+        aliases: &[r#"croma-lyric-duplicate"#, r#"ld"#, r#"same-note-syllable"#],
         category: r#"Lyrics"#,
         summary: r#"an extra same-note, same-verse syllable that w: cannot spell (hex text)"#,
         body: r#"Persists an additional `<lyric>` syllable on the SAME note and SAME verse — two syllables on one note, which `w:` cannot express. Free text uses the `-hex=` rule.
 
-Vehicle: inline `[I:croma-lyric-duplicate verse=N text="..."]` (optional `extend=1`) before the note.
+Vehicle: inline `[I:cr ld verse=N text="..."]` (optional `extend=1`) before the note.
 
-Example: `[I:croma-lyric-duplicate verse=1 text="John"]C`
+Example: `[I:cr ld verse=1 text="John"]C`
 Verify: `croma xml f.abc | grep -c '<lyric'`"#,
     },
     AgentTopic {
         id: r#"tempo"#,
-        aliases: &[r#"croma-tempo"#, r#"tempo-text"#],
+        aliases: &[r#"croma-tempo"#, r#"tp"#, r#"tempo-text"#],
         category: r#"Tempo"#,
         summary: r#"a printed tempo whose <words> text Q: cannot hold (hex text)"#,
         body: r#"Persists a printed/sound tempo whose `<words>` text the ABC `Q:` field cannot hold — role, words, bpm and reference beat. Free text uses the `-hex=` rule.
 
-Vehicle: inline `[I:croma-tempo role=printed ...]` (voice-scoped).
+Vehicle: inline `[I:cr tp role=printed ...]` (voice-scoped).
 
-Example: `[I:croma-tempo role=printed text-hex=416c6c6567726f bpm=100 beat-n=1 beat-d=4]`
+Example: `[I:cr tp role=printed text-hex=416c6c6567726f bpm=100 beat-n=1 beat-d=4]`
 Verify: `croma xml f.abc | grep -E '<metronome|<words'`"#,
     },
     AgentTopic {
         id: r#"sound-tempo"#,
-        aliases: &[r#"croma-sound-tempo"#, r#"playback-tempo"#],
+        aliases: &[r#"croma-sound-tempo"#, r#"st"#, r#"playback-tempo"#],
         category: r#"Tempo"#,
         summary: r#"a playback-only tempo (<sound tempo>) with no printed metronome"#,
         body: r#"Persists a playback-only tempo — a MusicXML `<sound tempo=...>` with NO printed metronome — as bpm + reference beat, so the round trip does not print a metronome the source never showed.
 
-Vehicle: inline `[I:croma-sound-tempo bpm=N beat-n=.. beat-d=.. text=".."]` (voice-scoped).
+Vehicle: inline `[I:cr st bpm=N beat-n=.. beat-d=.. text=".."]` (voice-scoped).
 
-Example: `[I:croma-sound-tempo bpm=80 beat-n=1 beat-d=4 text="80"]`
+Example: `[I:cr st bpm=80 beat-n=1 beat-d=4 text="80"]`
 Verify: `croma xml f.abc | grep '<sound tempo'`"#,
     },
     AgentTopic {
@@ -226,26 +246,26 @@ Verify: `croma xml f.abc | grep '<direction placement'`"#,
     },
     AgentTopic {
         id: r#"initial-key"#,
-        aliases: &[r#"croma-initial-key"#, r#"per-voice-key"#],
+        aliases: &[r#"croma-initial-key"#, r#"ik"#, r#"per-voice-key"#],
         category: r#"Key & meter"#,
         summary: r#"a per-voice initial <key> the header K: cannot encode"#,
         body: r#"Persists a per-voice initial `<key>` that differs from the score `K:` header — fifths plus explicit accidentals the header cannot encode for one voice.
 
-Vehicle: inline `[I:croma-initial-key fifths=N accidentals=STEP:ALTER,...]` at the start of the voice.
+Vehicle: inline `[I:cr ik fifths=N accidentals=STEP:ALTER,...]` at the start of the voice.
 
-Example: `[I:croma-initial-key fifths=0 accidentals=F:1,C:1]`
+Example: `[I:cr ik fifths=0 accidentals=F:1,C:1]`
 Verify: `croma xml f.abc | grep -A3 '<key'`"#,
     },
     AgentTopic {
         id: r#"initial-meter"#,
-        aliases: &[r#"croma-initial-meter"#, r#"per-voice-meter"#],
+        aliases: &[r#"croma-initial-meter"#, r#"im"#, r#"per-voice-meter"#],
         category: r#"Key & meter"#,
         summary: r#"a per-voice initial <time> (display + common/cut symbol) the header M: cannot encode"#,
         body: r#"Persists a per-voice initial `<time>` — its display string and common/cut symbol — that differs from the score `M:` header (e.g. header `M:C|` but this part starts numeric `2/2`).
 
-Vehicle: inline `[I:croma-initial-meter display=".." symbol=common|cut]` at the start of the voice.
+Vehicle: inline `[I:cr im display=".." symbol=common|cut]` at the start of the voice.
 
-Example: `[I:croma-initial-meter display="2/2" symbol=cut]`
+Example: `[I:cr im display="2/2" symbol=cut]`
 Verify: `croma xml f.abc | grep -A3 '<time'`"#,
     },
     AgentTopic {
@@ -274,14 +294,14 @@ Verify: `croma xml f.abc | grep -c '<time'`"#,
     },
     AgentTopic {
         id: r#"time-symbol"#,
-        aliases: &[r#"croma-time-symbol"#, r#"common-cut"#],
+        aliases: &[r#"croma-time-symbol"#, r#"ts"#, r#"common-cut"#],
         category: r#"Key & meter"#,
         summary: r#"a <time symbol="common|cut"> when the M: display is numeric, not C / C|"#,
         body: r#"Persists `<time symbol="common|cut">` when the meter DISPLAY is numeric (not the ABC `C` / `C|` shorthand) — e.g. a 4/4 printed with the common-time glyph.
 
-Vehicle: a whole-line `%%croma-time-symbol ...` before the header `M:`, or inline `[I:croma-time-symbol symbol=cut]` before a mid-tune `[M:]`.
+Vehicle: a whole-line `%%cr ts ...` before the header `M:`, or inline `[I:cr ts symbol=cut]` before a mid-tune `[M:]`.
 
-Example: `[I:croma-time-symbol symbol=cut]`
+Example: `[I:cr ts symbol=cut]`
 Verify: `croma xml f.abc | grep '<time symbol'`"#,
     },
     AgentTopic {
@@ -302,74 +322,74 @@ Verify: `croma xml f.abc | grep '<forward'`"#,
     },
     AgentTopic {
         id: r#"sequence-backup"#,
-        aliases: &[r#"croma-musicxml-sequence-backup"#, r#"backup"#],
+        aliases: &[r#"croma-musicxml-sequence-backup"#, r#"sb"#, r#"backup"#],
         category: r#"Cursor & structure"#,
         summary: r#"the explicit <backup> duration between two voice sequences in a measure"#,
         body: r#"Persists the explicit `<backup>` duration between two voice sequences in a measure when it overshoots the prior cursor — a backup ABC's voice model cannot otherwise spell.
 
-Vehicle: inline `[I:croma-musicxml-sequence-backup n=NUM d=DEN]` on the first event of the later sequence (voice-scoped).
+Vehicle: inline `[I:cr sb n=NUM d=DEN]` on the first event of the later sequence (voice-scoped).
 
-Example: `[I:croma-musicxml-sequence-backup n=3 d=8]`
+Example: `[I:cr sb n=3 d=8]`
 Verify: `croma xml f.abc | grep '<backup'`"#,
     },
     AgentTopic {
         id: r#"wide-tuplet"#,
-        aliases: &[r#"croma-musicxml-tuplet"#, r#"tuplet"#],
+        aliases: &[r#"croma-musicxml-tuplet"#, r#"tu"#, r#"tuplet"#],
         category: r#"Cursor & structure"#,
         summary: r#"a tuplet whose actual_notes is outside ABC's (p:q:r range (2..=9)"#,
         body: r#"Persists a tuplet whose `actual_notes` is outside ABC's `(p:q:r` range (2..=9) — e.g. an 11:8 — as id, actual, normal and role, so the `<time-modification>` / `<tuplet>` survive.
 
-Vehicle: inline `[I:croma-musicxml-tuplet id=N actual=A normal=B role=start|continue|stop]` on each member.
+Vehicle: inline `[I:cr tu id=N actual=A normal=B role=start|continue|stop]` on each member.
 
-Example: `[I:croma-musicxml-tuplet id=1 actual=11 normal=8 role=start]C`
+Example: `[I:cr tu id=1 actual=11 normal=8 role=start]C`
 Verify: `croma xml f.abc | grep -A2 '<time-modification'`"#,
     },
     AgentTopic {
         id: r#"after-grace"#,
-        aliases: &[r#"croma-after-grace"#, r#"trailing-grace"#],
+        aliases: &[r#"croma-after-grace"#, r#"ag"#, r#"trailing-grace"#],
         category: r#"Cursor & structure"#,
         summary: r#"flag: the following {...} grace group is an after-grace bound to the PRECEDING note"#,
         body: r#"A flag marking the following `{...}` grace group as an AFTER-grace bound to the preceding note (a trailing ornament), distinct from an ordinary leading grace.
 
-Vehicle: boolean inline `[I:croma-after-grace]` between the note and its trailing `{...}`.
+Vehicle: boolean inline `[I:cr ag]` between the note and its trailing `{...}`.
 
-Example: `C[I:croma-after-grace]{de}`
+Example: `C[I:cr ag]{de}`
 Verify: `croma xml f.abc | grep '<grace'`"#,
     },
     AgentTopic {
         id: r#"clef-change"#,
-        aliases: &[r#"croma-clef-cursor"#, r#"mid-tune-clef"#],
+        aliases: &[r#"croma-clef-cursor"#, r#"cc"#, r#"mid-tune-clef"#],
         category: r#"Cursor & structure"#,
         summary: r#"a mid-tune <clef> wrapped in <backup>/<forward> (clef text + cursor durations; hex)"#,
         body: r#"Persists a mid-tune `<clef>` that the source wrapped in `<backup>`/`<forward>` cursor moves — the clef text plus the back / pre-back durations. Clef text uses the `-hex=` rule when hostile.
 
-Vehicle: inline `[I:croma-clef-cursor clef=".." back-n=.. back-d=.. [pre-back-n=.. pre-back-d=..]]`.
+Vehicle: inline `[I:cr cc clef=".." back-n=.. back-d=.. [pre-back-n=.. pre-back-d=..]]`.
 
-Example: `[I:croma-clef-cursor clef="bass" back-n=1 back-d=4]`
+Example: `[I:cr cc clef="bass" back-n=1 back-d=4]`
 Verify: `croma xml f.abc | grep '<clef'`"#,
     },
     AgentTopic {
         id: r#"barline-style"#,
-        aliases: &[r#"croma-barline-style"#, r#"dashed-barline"#],
+        aliases: &[r#"croma-barline-style"#, r#"bs"#, r#"dashed-barline"#],
         category: r#"Cursor & structure"#,
         summary: r#"a dashed barline (<bar-style>dashed</bar-style>) — ABC has no glyph"#,
         body: r#"Persists a barline style ABC has no glyph for — currently `dashed` (`<bar-style>dashed</bar-style>`).
 
-Vehicle: inline `[I:croma-barline-style style=dashed]` before the barline.
+Vehicle: inline `[I:cr bs style=dashed]` before the barline.
 
-Example: `[I:croma-barline-style style=dashed] |`
+Example: `[I:cr bs style=dashed] |`
 Verify: `croma xml f.abc | grep '<bar-style'`"#,
     },
     AgentTopic {
         id: r#"measure-number"#,
-        aliases: &[r#"croma-measure-number"#, r#"pickup-number"#],
+        aliases: &[r#"croma-measure-number"#, r#"mn"#, r#"pickup-number"#],
         category: r#"Cursor & structure"#,
         summary: r#"a <measure number=...> that differs from croma's canonical 1-based index (hex)"#,
         body: r#"Persists a `<measure number=...>` that differs from croma's canonical 1-based index — a pickup `0`, a repeated movement-local number, or a label like `X1`. Odd values use the `-hex=` rule.
 
-Vehicle: inline `[I:croma-measure-number n=...]` at the start of the measure.
+Vehicle: inline `[I:cr mn n=...]` at the start of the measure.
 
-Example: `[I:croma-measure-number n=0]`
+Example: `[I:cr mn n=0]`
 Verify: `croma xml f.abc | grep '<measure number'`"#,
     },
     AgentTopic {
@@ -388,6 +408,7 @@ Verify: `croma xml f.abc | grep '<ending'`"#,
         id: r#"xvoice-slur"#,
         aliases: &[
             r#"croma-xvoice-slur"#,
+            r#"xs"#,
             r#"slur-across-voices"#,
             r#"cross-voice-slur"#,
         ],
@@ -395,15 +416,15 @@ Verify: `croma xml f.abc | grep '<ending'`"#,
         summary: r#"a slur whose start and stop are in different voices"#,
         body: r#"A `<slur>` whose start and stop are in different voices cannot be spelled with ABC `(`/`)`, which pair within one `V:` stream. Carry each end instead.
 
-Syntax: `[I:croma-xvoice-slur pair=N role=start|stop]` on the note at each end. `pair` is a shared id that re-pairs the two ends across voices; `role` says which end.
+Syntax: `[I:cr xs pair=N role=start|stop]` on the note at each end. `pair` is a shared id that re-pairs the two ends across voices; `role` says which end.
 
 Example (slur from voice 1 into voice 2):
 ```
 %%score (1 2)
 V:1
-[I:croma-xvoice-slur pair=1 role=start]C D E F |
+[I:cr xs pair=1 role=start]C D E F |
 V:2
-[I:croma-xvoice-slur pair=1 role=stop]G A B z |
+[I:cr xs pair=1 role=stop]G A B z |
 ```
 Becomes `<slur type="start"/>` on C (voice 1) and `<slur type="stop"/>` on G (voice 2).
 Verify: `croma xml f.abc | grep '<slur'`"#,

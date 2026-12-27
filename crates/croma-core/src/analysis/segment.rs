@@ -280,7 +280,9 @@ fn read_run(music: &Music, run: &[Slice], regions: &[Region], out: &mut Vec<Segm
         match joined.last_mut() {
             Some(last)
                 if (last.2, last.3) == (cut.2, cut.3)
-                    && bass_of(music, run, last.0, last.1) == bass_of(music, run, cut.0, cut.1) =>
+                    && (music.alone
+                        || bass_of(music, run, last.0, last.1)
+                            == bass_of(music, run, cut.0, cut.1)) =>
             {
                 last.1 = cut.1;
             }
@@ -337,7 +339,7 @@ fn bass_of(music: &Music, run: &[Slice], start: usize, end: usize) -> Option<Ton
     let mut tones: Vec<(Tone, f64)> = Vec::new();
     for sound in sounds_in(music, from, to).filter(|sound| sound.height <= lowest + 12) {
         let under = sounds_in(music, sound.start.max(from), sound.end.min(to))
-            .any(|other| other.height < sound.height && other.voice != sound.voice);
+            .any(|other| other.height < sound.height);
         if under {
             continue;
         }
@@ -474,17 +476,25 @@ pub(crate) fn with_symbols(music: &Music, found: Vec<Segment>) -> Vec<Segment> {
     else {
         return found;
     };
-    let mut out: Vec<Segment> = found
-        .into_iter()
-        .filter(|segment| segment.start < first)
-        .map(|mut segment| {
-            segment.end = segment.end.min(first);
-            segment
-        })
-        .collect();
+    let found_in = |from: i64, to: i64| {
+        (found.iter())
+            .filter(move |segment| segment.start < to && segment.end > from)
+            .map(move |segment| Segment {
+                start: segment.start.max(from),
+                end: segment.end.min(to),
+                ..segment.clone()
+            })
+    };
+    let mut out: Vec<Segment> = found_in(0, first).collect();
     for (index, (start, chord)) in symbols.iter().enumerate() {
         let end = symbols.get(index + 1).map_or(music.end(), |(at, _)| *at);
-        let Some(chord) = chord.filter(|_| *start < end) else {
+        if *start >= end {
+            continue;
+        }
+        let Some(chord) = *chord else {
+            if *start > first {
+                out.extend(found_in(*start, end));
+            }
             continue;
         };
         match out.last_mut() {

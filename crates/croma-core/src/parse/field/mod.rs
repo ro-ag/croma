@@ -12,14 +12,15 @@ use crate::syntax::tune::{ContinuationKind, LineContext, LineKind, SurfaceMap};
 
 pub(crate) use key::parse_key;
 use meter::ensure_default_unit_note_length;
-pub(crate) use meter::{parse_meter, parse_unit_note_length};
+pub(crate) use meter::{meter_has_zero, parse_meter, parse_unit_note_length};
 use misc::{
     invalid_field_warning, parse_version_line, parse_version_value, split_first_word,
     trimmed_uncommented_span, unknown_field_warning, unknown_instruction_warning,
 };
+use std::collections::HashMap;
 use tempo::{parse_decoration_delimiter, parse_line_break_mode, parse_macro, parse_user_symbol};
 use voice::parse_voice;
-pub(crate) use voice::{parse_score_directive, parse_voice_for_music};
+pub(crate) use voice::{is_bare_clef_shorthand, parse_score_directive, parse_voice_for_music};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedAbcFields {
@@ -49,6 +50,31 @@ pub struct ParsedTuneFields {
     pub field_indices: Vec<usize>,
     pub header_field_indices: Vec<usize>,
     pub body_field_indices: Vec<usize>,
+    /// The dialect each body field that changes it (`I:decoration`,
+    /// `I:linebreak`, `U:`, ...) leaves in force, by line index in source order.
+    /// `current.dialect` is only the state after the last of them.
+    pub dialect_changes: Vec<(usize, DialectState)>,
+}
+
+impl ParsedTuneFields {
+    /// The dialect in force on a body line: the header's, as changed by the
+    /// body fields above that line.
+    pub fn dialect_at_line(&self, line_index: usize) -> &DialectState {
+        let preceding = self
+            .dialect_changes
+            .partition_point(|(changed_at, _)| *changed_at <= line_index);
+        match preceding.checked_sub(1) {
+            Some(last) => &self.dialect_changes[last].1,
+            None => &self.header.dialect,
+        }
+    }
+
+    fn record_dialect_change(&mut self, line_index: usize) {
+        if *self.dialect_at_line(line_index) != self.current.dialect {
+            let dialect = self.current.dialect.clone();
+            self.dialect_changes.push((line_index, dialect));
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -520,6 +546,34 @@ pub(crate) fn parse_fields(
     parser.finish()
 }
 
+/// Follow the `+:` edges back to the field line each chain starts from: a third
+/// `+:` line continues the same field as the first one (ABC 2.1 §3.3).
+fn field_continuations(surface: &SurfaceMap) -> HashMap<usize, Vec<usize>> {
+    let mut field_of_line: HashMap<usize, usize> = HashMap::new();
+    let mut continuations: HashMap<usize, Vec<usize>> = HashMap::new();
+    for edge in &surface.line_map.continuation_edges {
+        if edge.kind != ContinuationKind::FieldContinuation {
+            continue;
+        }
+        let field_line = field_of_line
+            .get(&edge.from_line)
+            .copied()
+            .unwrap_or(edge.from_line);
+        field_of_line.insert(edge.to_line, field_line);
+        continuations
+            .entry(field_line)
+            .or_default()
+            .push(edge.to_line);
+    }
+    continuations
+}
+
+/// Fields whose value is read as whitespace-separated tokens that keep their
+/// source spans, rather than as free text.
+fn field_code_is_tokenized(code: char) -> bool {
+    matches!(code, 'I' | 'K' | 'L' | 'M' | 'V' | 's' | 'w')
+}
+
 struct FieldParser<'source> {
     source: &'source SourceText,
     surface: &'source SurfaceMap,
@@ -529,6 +583,9 @@ struct FieldParser<'source> {
     state_transitions: Vec<StateTransition>,
     file_header: FieldState,
     tunes: Vec<Option<ParsedTuneFields>>,
+    /// Field line -> every `+:` line that continues it, in source order.
+    continuations: HashMap<usize, Vec<usize>>,
+    long_time_symbol_seen: bool,
 }
 
 impl<'source> FieldParser<'source> {
@@ -547,6 +604,8 @@ impl<'source> FieldParser<'source> {
             state_transitions: Vec::new(),
             file_header: FieldState::from_options(options),
             tunes,
+            continuations: field_continuations(surface),
+            long_time_symbol_seen: false,
         }
     }
 
@@ -609,7 +668,11 @@ impl<'source> FieldParser<'source> {
         let Some(field_header) = line.field else {
             return;
         };
-        let value = self.field_value(line, field_header.value_span);
+        let value = self.field_value(
+            line,
+            field_header.value_span,
+            field_code_is_tokenized(field_header.code),
+        );
         let kind = self.parse_field_kind(field_header.code, value.clone());
         let field = ParsedField {
             code: field_header.code,
@@ -631,7 +694,10 @@ impl<'source> FieldParser<'source> {
             return;
         };
         let value_span = Span::new(marker_span.end, line.text_span.end);
-        let value = self.field_value(line, value_span);
+        // The text already belongs to the field this line continues; the entry
+        // only keeps the line itself visible to tooling.
+        let span = trimmed_uncommented_span(self.source, line, value_span);
+        let value = Spanned::new(self.source.slice(span).unwrap_or("").to_owned(), span);
         let field = ParsedField {
             code: '+',
             line_index: line.index,
@@ -646,10 +712,16 @@ impl<'source> FieldParser<'source> {
         self.push_field(field);
     }
 
+    /// The field's value with its `+:` continuations joined on. A field whose
+    /// value is split into spanned tokens (`aligned`) is joined with as much
+    /// whitespace as the source has between the two pieces, so an offset into the
+    /// joined text is still an offset into the source; free text is joined with a
+    /// plain newline.
     fn field_value(
         &self,
         line: &crate::syntax::tune::ClassifiedLine,
         value_span: Span,
+        aligned: bool,
     ) -> Spanned<String> {
         let mut spans = vec![trimmed_uncommented_span(self.source, line, value_span)];
         spans.extend(self.continuation_value_spans(line.index));
@@ -659,6 +731,11 @@ impl<'source> FieldParser<'source> {
         for span in spans.into_iter().filter(|span| !span.is_empty()) {
             if !value.is_empty() {
                 value.push('\n');
+                if aligned {
+                    let joined_end = parsed_span.start + value.len();
+                    let padding = span.start.saturating_sub(joined_end);
+                    value.extend(std::iter::repeat_n(' ', padding));
+                }
             }
             if let Some(text) = self.source.slice(span) {
                 value.push_str(text);
@@ -676,34 +753,27 @@ impl<'source> FieldParser<'source> {
         Spanned::new(value, parsed_span)
     }
 
+    fn continuation_lines(
+        &self,
+        line_index: usize,
+    ) -> impl Iterator<Item = &'source crate::syntax::tune::ClassifiedLine> {
+        let surface = self.surface;
+        self.continuations
+            .get(&line_index)
+            .into_iter()
+            .flatten()
+            .filter_map(move |index| surface.line_map.lines.get(*index))
+    }
+
     fn continuation_spans(&self, line_index: usize) -> Vec<Span> {
-        self.surface
-            .line_map
-            .continuation_edges
-            .iter()
-            .filter(|edge| {
-                edge.kind == ContinuationKind::FieldContinuation && edge.from_line == line_index
-            })
-            .filter_map(|edge| {
-                self.surface
-                    .line_map
-                    .lines
-                    .get(edge.to_line)
-                    .map(|line| line.content_span)
-            })
+        self.continuation_lines(line_index)
+            .map(|line| line.content_span)
             .collect()
     }
 
     fn continuation_value_spans(&self, line_index: usize) -> Vec<Span> {
-        self.surface
-            .line_map
-            .continuation_edges
-            .iter()
-            .filter(|edge| {
-                edge.kind == ContinuationKind::FieldContinuation && edge.from_line == line_index
-            })
-            .filter_map(|edge| {
-                let line = self.surface.line_map.lines.get(edge.to_line)?;
+        self.continuation_lines(line_index)
+            .filter_map(|line| {
                 let marker_span = line.marker_span?;
                 Some(trimmed_uncommented_span(
                     self.source,
@@ -716,9 +786,24 @@ impl<'source> FieldParser<'source> {
 
     fn parse_field_kind(&mut self, code: char, value: Spanned<String>) -> ParsedFieldKind {
         match code {
-            'X' => ParsedFieldKind::Reference(value),
+            'X' => ParsedFieldKind::Reference(Spanned::new(
+                misc::on_one_line(&value.value),
+                value.span,
+            )),
             'T' => ParsedFieldKind::Title(value),
-            'M' => ParsedFieldKind::Meter(Spanned::new(parse_meter(&value.value), value.span)),
+            'M' => {
+                let meter = parse_meter(&value.value);
+                if meter_has_zero(&meter) {
+                    self.diagnostics.push(invalid_field_warning(
+                        "abc.field.invalid_m",
+                        "M",
+                        value.span,
+                    ));
+                    ParsedFieldKind::Unknown(UnknownField { code, value })
+                } else {
+                    ParsedFieldKind::Meter(Spanned::new(meter, value.span))
+                }
+            }
             'L' => match parse_unit_note_length(&value.value) {
                 Some(unit) => ParsedFieldKind::UnitNoteLength(Spanned::new(unit, value.span)),
                 None => {
@@ -743,7 +828,7 @@ impl<'source> FieldParser<'source> {
                 let span = value.span;
                 ParsedFieldKind::Voice(Spanned::new(parse_voice(value), span))
             }
-            'C' | 'O' | 'R' | 'N' | 'Z' | 'W' => {
+            'B' | 'C' | 'D' | 'F' | 'G' | 'H' | 'N' | 'O' | 'R' | 'S' | 'W' | 'Z' | 'r' => {
                 ParsedFieldKind::TextMetadata(TextMetadataField { code, value })
             }
             'w' => ParsedFieldKind::LyricLine(value),
@@ -760,8 +845,19 @@ impl<'source> FieldParser<'source> {
     }
 
     fn parse_interpretation(&mut self, value: Spanned<String>) -> ParsedFieldKind {
-        let (directive, rest) = split_first_word(value);
-        let directive_lower = directive.value.to_ascii_lowercase();
+        let (mut directive, mut rest) = split_first_word(value);
+        let mut directive_lower = directive.value.to_ascii_lowercase();
+        // `I:cr <code> …` is a carrier in its short spelling; its code is part of
+        // the name.
+        if directive_lower == crate::lower::carrier::COMPACT_NAMESPACE && !rest.value.is_empty() {
+            let (code, fields) = split_first_word(rest);
+            directive = Spanned::new(
+                format!("{} {}", directive.value, code.value),
+                Span::new(directive.span.start, code.span.end),
+            );
+            directive_lower = directive.value.to_ascii_lowercase();
+            rest = fields;
+        }
         match directive_lower.as_str() {
             "abc-version" => {
                 let version = parse_version_value(rest.value.trim());
@@ -817,7 +913,10 @@ impl<'source> FieldParser<'source> {
             "score" | "staves" => ParsedFieldKind::Interpretation(InterpretationField::Score {
                 directive: parse_score_directive(rest),
             }),
-            "croma-time-symbol" => {
+            "cr ts" | "croma-time-symbol" => {
+                if directive_lower == "croma-time-symbol" {
+                    self.warn_deprecated_time_symbol(directive.span);
+                }
                 ParsedFieldKind::Interpretation(InterpretationField::CromaTimeSymbol {
                     value: rest,
                 })
@@ -839,6 +938,21 @@ impl<'source> FieldParser<'source> {
                 })
             }
         }
+    }
+
+    /// Once a document, as for the inline carriers.
+    fn warn_deprecated_time_symbol(&mut self, span: Span) {
+        use crate::lower::{carrier::TIME_SYMBOL_LONG, deprecated_carrier_spelling_warning};
+        if !self.long_time_symbol_seen
+            && (self.options.diagnostics).should_emit_croma_carrier_warning(TIME_SYMBOL_LONG)
+        {
+            self.diagnostics.push(deprecated_carrier_spelling_warning(
+                span,
+                TIME_SYMBOL_LONG,
+                "ts",
+            ));
+        }
+        self.long_time_symbol_seen = true;
     }
 
     fn push_field(&mut self, field: ParsedField) -> usize {
@@ -903,6 +1017,7 @@ impl<'source> FieldParser<'source> {
                 field_indices: Vec::new(),
                 header_field_indices: Vec::new(),
                 body_field_indices: Vec::new(),
+                dialect_changes: Vec::new(),
             });
         }
     }

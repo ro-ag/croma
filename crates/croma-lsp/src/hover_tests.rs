@@ -125,3 +125,14 @@ fn hover_handles_multibyte_lines_in_utf16() {
     let hover = hover(source, pos(2, 0), PositionEncoding::Utf16).expect("hover on K");
     assert!(markup(&hover).contains("key"));
 }
+
+#[test]
+fn hover_on_the_staccato_dot() {
+    let hover = hover("X:1\nK:C\n.C|\n", pos(2, 0), PositionEncoding::Utf8).expect("hover");
+    assert!(markup(&hover).contains("staccato"));
+}
+
+#[test]
+fn hover_past_the_end_of_a_line_is_not_the_next_line() {
+    assert!(hover("X:1\nK:C\nCDEF|\n", pos(0, 10), PositionEncoding::Utf8).is_none());
+}
