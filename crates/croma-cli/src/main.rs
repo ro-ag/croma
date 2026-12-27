@@ -151,25 +151,23 @@ fn run_dump(args: DumpArgs) -> Result<ExitCode, CliError> {
             println!("Music:\n{:#?}", document.music);
         }
         DumpKind::Score => {
-            let lower_report = lower_score(&document, LowerOptions);
-            diagnostics.extend(lower_report.diagnostics);
+            let score = lower_valid_document(&document, &mut diagnostics);
             emit_diagnostics(&common, &source_text, &file, &diagnostics)?;
             if diagnostics_should_fail(&diagnostics, common.warnings_as_errors()) {
                 return Ok(ExitCode::FAILURE);
             }
-            let Some(score) = lower_report.value else {
+            let Some(score) = score else {
                 return Ok(ExitCode::FAILURE);
             };
             println!("{score:#?}");
         }
         DumpKind::Abc => {
-            let lower_report = lower_score(&document, LowerOptions);
-            diagnostics.extend(lower_report.diagnostics);
+            let score = lower_valid_document(&document, &mut diagnostics);
             emit_diagnostics(&common, &source_text, &file, &diagnostics)?;
             if diagnostics_should_fail(&diagnostics, common.warnings_as_errors()) {
                 return Ok(ExitCode::FAILURE);
             }
-            let Some(score) = lower_report.value else {
+            let Some(score) = score else {
                 return Ok(ExitCode::FAILURE);
             };
             print!("{}", write_abc(&score, AbcWriteOptions::default()));
@@ -178,6 +176,20 @@ fn run_dump(args: DumpArgs) -> Result<ExitCode, CliError> {
 
     flush_stdout()?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Lower a document that parsed without errors. Lowering one with errors would
+/// report them again.
+fn lower_valid_document(
+    document: &AbcDocument,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Score> {
+    if has_errors(diagnostics) {
+        return None;
+    }
+    let report = lower_score(document, LowerOptions);
+    diagnostics.extend(report.diagnostics);
+    report.value
 }
 
 fn run_analyze(args: AnalyzeArgs) -> Result<ExitCode, CliError> {
@@ -191,13 +203,12 @@ fn run_analyze(args: AnalyzeArgs) -> Result<ExitCode, CliError> {
     let source_text = SourceText::with_file_name(source.clone(), file.display().to_string());
     let report = parse_document(&source, common.parse_options());
     let mut diagnostics = report.diagnostics;
-    let lower_report = lower_score(&report.value, LowerOptions);
-    diagnostics.extend(lower_report.diagnostics);
+    let score = lower_valid_document(&report.value, &mut diagnostics);
     emit_diagnostics(&common, &source_text, &file, &diagnostics)?;
     if diagnostics_should_fail(&diagnostics, common.warnings_as_errors()) {
         return Ok(ExitCode::FAILURE);
     }
-    let Some(score) = lower_report.value else {
+    let Some(score) = score else {
         return Ok(ExitCode::FAILURE);
     };
     let (first, last) = bars.unwrap_or((1, u32::MAX));

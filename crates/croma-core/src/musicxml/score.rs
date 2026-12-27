@@ -4,12 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::model::{
     BarlineKind, Fraction, Measure, MeasureBarline, MeasureId, MidiInstrumentModel, Part,
     RepeatEndingCloseLocation, RepeatEndingCloseType, RepeatEndingPartModel, Score,
-    ScoreDirectiveTokenKindModel, TimedEventKind, TimelineEventKind,
+    ScoreDirectiveTokenKindModel, TimedEvent, TimedEventKind, TimelineEventKind,
 };
 
 use super::{
     BarlineLocation, EndingType, MeasureSequence, MusicXmlWriter, SequenceEvent,
-    attributes::initial_key_for_part, barline::EndingDisplay, conflicting_ending_warning,
+    attributes::{initial_key_for_part, initial_meter_for_part},
+    barline::EndingDisplay,
+    conflicting_ending_warning,
+    direction::part_has_lyrics,
 };
 
 impl<'score> MusicXmlWriter<'score> {
@@ -62,11 +65,11 @@ impl<'score> MusicXmlWriter<'score> {
                 self.xml.end("part-group");
             }
 
-            let id = part_xml_id(part, index);
+            let id = self.ids.part(index).to_owned();
             self.xml.start("score-part", &[("id", id.as_str())]);
             self.xml
                 .text_element("part-name", part_name(part, self.score).as_str());
-            self.write_part_instruments(part, &id);
+            self.write_part_instruments(part, index);
             self.xml.end("score-part");
 
             // Groups closing here, innermost first.
@@ -97,7 +100,7 @@ impl<'score> MusicXmlWriter<'score> {
     /// abc2midi/GM programs are 0-based; the MusicXML `<midi-program>` is
     /// 1-based (GM+1). `<volume>` is `cc / 1.27` and `<pan>` is
     /// `cc / 127 * 180 - 90`, matching abc2xml.
-    fn write_part_instruments(&mut self, part: &Part, part_id: &str) {
+    fn write_part_instruments(&mut self, part: &Part, part_index: usize) {
         let fallback_name = part_name(part, self.score);
         let instruments: Vec<(String, String, Option<MidiInstrumentModel>)> =
             if part.instruments.is_empty() {
@@ -115,14 +118,16 @@ impl<'score> MusicXmlWriter<'score> {
                                 |program| gm_program_name(program).to_owned(),
                             )
                         });
-                        (format!("{part_id}-I{}", seq + 1), name, Some(midi))
+                        let id = self.ids.instrument(part_index, seq);
+                        (id.to_owned(), name, Some(midi))
                     })
                     .collect()
             } else {
                 part.instruments
                     .iter()
-                    .filter(|instrument| !instrument.id.trim().is_empty())
-                    .map(|instrument| {
+                    .enumerate()
+                    .filter(|(_, instrument)| !instrument.id.trim().is_empty())
+                    .map(|(position, instrument)| {
                         let name = instrument
                             .name
                             .as_ref()
@@ -134,7 +139,8 @@ impl<'score> MusicXmlWriter<'score> {
                                     .map(|program| gm_program_name(program).to_owned())
                             })
                             .unwrap_or_else(|| fallback_name.clone());
-                        (instrument.id.clone(), name, instrument.midi)
+                        let id = self.ids.instrument(part_index, position);
+                        (id.to_owned(), name, instrument.midi)
                     })
                     .collect()
             };
@@ -180,22 +186,28 @@ impl<'score> MusicXmlWriter<'score> {
     }
 
     pub(crate) fn write_part(&mut self, part: &'score Part, part_index: usize) {
-        let id = part_xml_id(part, part_index);
+        let id = self.ids.part(part_index).to_owned();
+        self.part_index = part_index;
         self.active_key = initial_key_for_part(part)
             .cloned()
             .or_else(|| self.score.metadata.key.clone());
-        self.active_meter = self.score.metadata.meter.clone();
+        self.active_meter = initial_meter_for_part(part)
+            .or(self.score.metadata.meter.as_ref())
+            .cloned();
         self.slur_numbers = Default::default();
         self.tie_numbers = Default::default();
         self.lyric_hyphen_open.clear();
+        self.open_tuplets.clear();
+        self.part_has_lyrics = part_has_lyrics(part);
+        let index = MeasureIndex::new(part);
         self.xml.start("part", &[("id", id.as_str())]);
         let mut pending_left_repeat = false;
         let measure_ids = part_measure_ids(part);
         let voice_numbers = part_voice_numbers(part);
         let overlay_voice_numbers = overlay_voice_numbers(part, &voice_numbers);
-        let ending_stops = ending_stop_schedule(part, &measure_ids);
+        let ending_stops = ending_stop_schedule(&index, &measure_ids);
         for (measure_position, measure_id) in measure_ids.iter().enumerate() {
-            let measure_refs = part_measure_refs(part, *measure_id);
+            let measure_refs = index.measures(*measure_id);
             let number = measure_display_number(&measure_refs, *measure_id);
             self.xml.start("measure", &[("number", number.as_str())]);
             if measure_position == 0 {
@@ -270,8 +282,13 @@ impl<'score> MusicXmlWriter<'score> {
                 self.write_multiple_rest_measure_style(count);
             }
 
-            let sequences =
-                measure_sequences(part, *measure_id, &voice_numbers, &overlay_voice_numbers);
+            let sequences = measure_sequences(
+                part,
+                &index,
+                *measure_id,
+                &voice_numbers,
+                &overlay_voice_numbers,
+            );
             for (sequence_index, sequence) in sequences.iter().enumerate() {
                 let cursor = self.write_sequence(sequence, part);
                 if let Some(next_sequence) = sequences.get(sequence_index + 1) {
@@ -437,34 +454,6 @@ fn score_part_groups(score: &Score) -> Vec<PartGroupSpan> {
         }
     }
     groups
-}
-
-fn part_xml_id(part: &Part, index: usize) -> String {
-    let value = part.id.value.trim();
-    let fallback = format!("P{}", index + 1);
-    let raw = if value.is_empty() {
-        fallback.as_str()
-    } else {
-        value
-    };
-    let mut id = raw
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.') {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>();
-    if id
-        .chars()
-        .next()
-        .is_none_or(|ch| !ch.is_ascii_alphabetic() && ch != '_')
-    {
-        id.insert(0, 'P');
-    }
-    id
 }
 
 fn part_name(part: &Part, score: &Score) -> String {
@@ -658,12 +647,86 @@ fn part_measure_ids(part: &Part) -> Vec<MeasureId> {
     ids
 }
 
-fn part_measure_refs(part: &Part, id: MeasureId) -> Vec<&Measure> {
-    part.voices
-        .iter()
-        .flat_map(|voice| &voice.measures)
-        .filter(|measure| measure.id == id)
-        .collect()
+/// What each voice of a part has in each measure, so that writing a measure does
+/// not have to go through all of them.
+struct MeasureIndex<'score> {
+    voices: Vec<VoiceIndex<'score>>,
+}
+
+struct VoiceIndex<'score> {
+    measures: BTreeMap<(u32, u32), Vec<&'score Measure>>,
+    events: BTreeMap<(u32, u32), Vec<&'score TimedEvent>>,
+    /// The clef changes with their measure's index and their onset, in order.
+    clefs: Vec<(u32, Fraction, &'score str)>,
+}
+
+impl<'score> MeasureIndex<'score> {
+    fn new(part: &'score Part) -> Self {
+        let voices = part
+            .voices
+            .iter()
+            .map(|voice| {
+                let mut index = VoiceIndex {
+                    measures: BTreeMap::new(),
+                    events: BTreeMap::new(),
+                    clefs: Vec::new(),
+                };
+                for measure in &voice.measures {
+                    index
+                        .measures
+                        .entry((measure.id.index, measure.id.number))
+                        .or_default()
+                        .push(measure);
+                }
+                for event in &voice.events {
+                    index
+                        .events
+                        .entry((event.measure.index, event.measure.number))
+                        .or_default()
+                        .push(event);
+                    if let TimedEventKind::ClefChange(clef) = &event.kind {
+                        index
+                            .clefs
+                            .push((event.measure.index, event.onset, &clef.clef.text));
+                    }
+                }
+                index
+            })
+            .collect();
+        Self { voices }
+    }
+
+    fn measures(&self, id: MeasureId) -> Vec<&'score Measure> {
+        self.voices
+            .iter()
+            .filter_map(|voice| voice.measures.get(&(id.index, id.number)))
+            .flatten()
+            .copied()
+            .collect()
+    }
+}
+
+impl<'score> VoiceIndex<'score> {
+    fn measure(&self, id: MeasureId) -> Option<&'score Measure> {
+        self.measures
+            .get(&(id.index, id.number))
+            .and_then(|measures| measures.first())
+            .copied()
+    }
+
+    fn events(&self, id: MeasureId) -> &[&'score TimedEvent] {
+        self.events
+            .get(&(id.index, id.number))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The clef in force where the measure's notes begin, when it was changed.
+    fn clef_at(&self, id: MeasureId) -> Option<&'score str> {
+        let changed = self
+            .clefs
+            .partition_point(|(index, onset, _)| (*index, onset.numerator) <= (id.index, 0));
+        self.clefs[..changed].last().map(|(_, _, clef)| *clef)
+    }
 }
 
 fn measure_display_number(measures: &[&Measure], id: MeasureId) -> String {
@@ -677,12 +740,15 @@ fn measure_display_number(measures: &[&Measure], id: MeasureId) -> String {
 
 fn measure_sequences<'score>(
     part: &'score Part,
+    index: &MeasureIndex<'score>,
     id: MeasureId,
     voice_numbers: &[String],
     overlay_voice_numbers: &BTreeMap<(usize, usize), String>,
 ) -> Vec<MeasureSequence<'score>> {
     let mut sequences = Vec::new();
     for (voice_index, voice) in part.voices.iter().enumerate() {
+        let in_voice = &index.voices[voice_index];
+        let measure = in_voice.measure(id);
         let voice_number = voice_numbers
             .get(voice_index)
             .cloned()
@@ -702,28 +768,20 @@ fn measure_sequences<'score>(
                     .position(|id| id.value == voice.id.value)
             })
             .unwrap_or(0);
-        // The clef in force where the measure's notes begin.
-        let clef_text = voice
-            .events
-            .iter()
-            .take_while(|event| (event.measure.index, event.onset.numerator) <= (id.index, 0))
-            .filter_map(|event| match &event.kind {
-                TimedEventKind::ClefChange(clef) => Some(&clef.clef),
-                _ => None,
-            })
-            .last()
-            .or(voice.initial_properties.clef.as_ref())
-            .map(|clef| clef.text.clone());
-        let has_overlays = voice
-            .measures
-            .iter()
-            .find(|measure| measure.id == id)
-            .is_some_and(|measure| !measure.overlays.is_empty());
+        let clef_text = in_voice
+            .clef_at(id)
+            .or(voice
+                .initial_properties
+                .clef
+                .as_ref()
+                .map(|clef| clef.text.as_str()))
+            .map(str::to_owned);
+        let has_overlays = measure.is_some_and(|measure| !measure.overlays.is_empty());
         let staff_multivoice = staff_voice_count > 1 || has_overlays;
-        let events = voice
-            .events
+        let events = in_voice
+            .events(id)
             .iter()
-            .filter(|event| event.measure == id)
+            .copied()
             .filter(|event| {
                 matches!(
                     event.kind,
@@ -741,7 +799,6 @@ fn measure_sequences<'score>(
             .map(SequenceEvent::Timed)
             .collect::<Vec<_>>();
         if events.iter().any(SequenceEvent::emits_musicxml) {
-            let measure = voice.measures.iter().find(|measure| measure.id == id);
             sequences.push(MeasureSequence {
                 voice_number,
                 slur_voice_key: slur_voice_key.clone(),
@@ -763,7 +820,7 @@ fn measure_sequences<'score>(
                 events,
             });
         }
-        if let Some(measure) = voice.measures.iter().find(|measure| measure.id == id) {
+        if let Some(measure) = measure {
             for (overlay_index, overlay) in measure.overlays.iter().enumerate() {
                 let overlay_events = overlay
                     .events
@@ -957,11 +1014,14 @@ fn trailing_left_repeat_pending(measures: &[&Measure]) -> bool {
 /// open force-closes it at the previous measure. A bracket still open at part
 /// end stays open so we do not synthesize a closing barline absent from the
 /// source.
-fn ending_stop_schedule(part: &Part, measure_ids: &[MeasureId]) -> Vec<Option<Vec<EndingDisplay>>> {
+fn ending_stop_schedule(
+    index: &MeasureIndex<'_>,
+    measure_ids: &[MeasureId],
+) -> Vec<Option<Vec<EndingDisplay>>> {
     let mut stops: Vec<Option<Vec<EndingDisplay>>> = vec![None; measure_ids.len()];
     let mut open: Option<Vec<EndingDisplay>> = None;
     for (position, measure_id) in measure_ids.iter().enumerate() {
-        let measure_refs = part_measure_refs(part, *measure_id);
+        let measure_refs = index.measures(*measure_id);
         if position > 0
             && open.is_some()
             && unique_barlines(&measure_refs, true)

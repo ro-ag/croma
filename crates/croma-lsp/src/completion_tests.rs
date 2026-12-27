@@ -144,3 +144,12 @@ fn delimiters_in_field_values_and_comments_offer_nothing() {
         );
     }
 }
+
+#[test]
+fn symbol_lines_and_music_after_a_voice_field_offer_decorations() {
+    for line in ["s: * !", "V:1 !"] {
+        let source = format!("X:1\nK:C\nCDEF|\n{line}");
+        let items = completion(&source, pos(3, line.len() as u32), PositionEncoding::Utf8);
+        assert!(items.iter().any(|item| item.label == "trill"), "{line}");
+    }
+}

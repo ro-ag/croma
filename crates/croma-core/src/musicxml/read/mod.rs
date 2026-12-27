@@ -114,6 +114,7 @@ use crate::parse::ParseReport;
 
 use roxmltree::{Document, Node, ParsingOptions};
 
+use super::harmony::parse_chord_symbol;
 use super::notation::tuplet_display_decoration_name;
 
 /// Sentinel span for every model field the reader cannot reconstruct from the
@@ -121,6 +122,10 @@ use super::notation::tuplet_display_decoration_name;
 /// span-agnostic). Equivalent to `Span::new(0, 0)`, written as a struct literal
 /// because `Span::new` is not `const`.
 const READER_SPAN: Span = Span { start: 0, end: 0 };
+
+/// The most `<part-group>`s read from one document, far more than a score has.
+/// Groups nest as deep as there are of them, and `%%score` is built recursively.
+const MAX_PART_GROUPS: usize = 256;
 
 /// Parse croma-emitted MusicXML back into a [`Score`].
 ///
@@ -443,7 +448,7 @@ impl Reader {
     fn read_clef(&mut self, attributes: Node<'_, '_>) -> Option<TextLine> {
         let clef_node = child_element(attributes, "clef")?;
         let sign = child_text(clef_node, "sign").unwrap_or("G");
-        let line = child_text(clef_node, "line").unwrap_or("2");
+        let line = child_text(clef_node, "line").unwrap_or_else(|| default_clef_line(sign));
         let octave_change = child_text(clef_node, "clef-octave-change")
             .and_then(|text| self.parse_i8(text, "clef-octave-change"))
             .unwrap_or(0);
@@ -466,7 +471,7 @@ impl Reader {
                 .and_then(|raw| raw.trim().parse::<u32>().ok())
                 .unwrap_or(1);
             let sign = child_text(clef_node, "sign").unwrap_or("G");
-            let line = child_text(clef_node, "line").unwrap_or("2");
+            let line = child_text(clef_node, "line").unwrap_or_else(|| default_clef_line(sign));
             let octave_change = child_text(clef_node, "clef-octave-change")
                 .and_then(|text| self.parse_i8(text, "clef-octave-change"))
                 .unwrap_or(0);
@@ -696,6 +701,17 @@ impl Reader {
                     let type_attr = child.attribute("type").unwrap_or_default();
                     let number = child.attribute("number").unwrap_or("1").to_owned();
                     match type_attr {
+                        "start" if groups_started >= MAX_PART_GROUPS => {
+                            if groups_started == MAX_PART_GROUPS {
+                                self.warn(
+                                    "musicxml.read.too_many_part_groups",
+                                    format!(
+                                        "only the first {MAX_PART_GROUPS} <part-group>s are read"
+                                    ),
+                                );
+                                groups_started += 1;
+                            }
+                        }
                         "start" => {
                             let symbol = child_text(child, "group-symbol").map(str::to_owned);
                             open_groups.push((number, symbol, Vec::new(), groups_started));
@@ -1357,9 +1373,11 @@ impl Reader {
                     // `<direction>`s and `<note>`. Buffer it onto the owning
                     // voice's `pending` so it flushes (chord_symbols first) onto
                     // the next event. A `<harmony>` carries no `<voice>`; it
-                    // belongs to the active region's voice.
+                    // belongs to the note it stands before, else to the active
+                    // region's voice.
                     if let Some(symbol) = self.read_harmony(child) {
-                        let state = voice_state_at(&mut voices, &current_voice, cursor);
+                        let owner = next_note_voice(child).unwrap_or_else(|| current_voice.clone());
+                        let state = voice_state_at(&mut voices, &owner, cursor);
                         // S6e: anchor a new pending run at the current event index
                         // (document order) before buffering, so a surviving run
                         // becomes a Spacer in the right place vs same-onset changes.
@@ -1483,7 +1501,17 @@ impl Reader {
                             cursor,
                             &mut state.cursor_restore_base,
                         );
-                        state.max_cursor = max_fraction(state.max_cursor, cursor);
+                        // The gap belongs to the voice it names or, after a
+                        // `<backup>`, to the one whose notes come next.
+                        let owner = child_text(child, "voice")
+                            .map(str::to_owned)
+                            .or_else(|| next_note_voice(child))
+                            .unwrap_or_else(|| current_voice.clone());
+                        if let Some((_, state)) =
+                            voices.iter_mut().find(|(voice, _)| *voice == owner)
+                        {
+                            state.max_cursor = max_fraction(state.max_cursor, cursor);
+                        }
                     }
                 }
                 "backup" => {
@@ -1789,7 +1817,7 @@ impl Reader {
     /// rather than `None` — `clef_model` re-maps `"treble"` to the same G/2 element.
     fn read_clef_change(&mut self, clef_node: Node<'_, '_>) -> ClefChangeModel {
         let sign = child_text(clef_node, "sign").unwrap_or("G");
-        let line = child_text(clef_node, "line").unwrap_or("2");
+        let line = child_text(clef_node, "line").unwrap_or_else(|| default_clef_line(sign));
         let octave_change = child_text(clef_node, "clef-octave-change")
             .and_then(|text| self.parse_i8(text, "clef-octave-change"))
             .unwrap_or(0);
@@ -2171,7 +2199,7 @@ impl Reader {
             });
         let display_duration = self.read_note_type_fraction(note_node);
         let mut decorations = Vec::new();
-        if let Some(notations) = child_element(note_node, "notations") {
+        for notations in children_named(note_node, "notations") {
             self.read_decorations(notations, &mut decorations);
         }
         Some(GraceNoteEvent {
@@ -2188,10 +2216,8 @@ impl Reader {
     /// `<slur>` half of [`MusicXmlWriter::write_notations`]. Decorations are read
     /// separately by [`Reader::read_grace_note`].
     fn read_grace_slurs(&mut self, note_node: Node<'_, '_>) -> Vec<SlurAttachment> {
-        let Some(notations) = child_element(note_node, "notations") else {
-            return Vec::new();
-        };
-        children_named(notations, "slur")
+        children_named(note_node, "notations")
+            .flat_map(|notations| children_named(notations, "slur"))
             .filter_map(|slur| self.read_slur(slur))
             .collect()
     }
@@ -2315,7 +2341,8 @@ impl Reader {
             instrument: self.read_note_instrument_ref(note_node),
             ..EventAttachments::default()
         };
-        let notations = child_element(note_node, "notations");
+        // A note can have several.
+        let notations: Vec<Node<'_, '_>> = children_named(note_node, "notations").collect();
 
         // Ties: the writer emits BOTH a `<note>`-level `<tie>` (no number) and a
         // `<notations>/<tied>` (with `number` = `pair_id` and optional dotted
@@ -2323,11 +2350,9 @@ impl Reader {
         // `ties` list from it; that one list re-emits both elements identically.
         // A file with `<tie>` but no `<tied>` (not croma's own output) falls back
         // to the `<note>`-level element.
-        if let Some(notations) = notations {
-            for tied in children_named(notations, "tied") {
-                if let Some(tie) = self.read_tie(tied) {
-                    attachments.ties.push(tie);
-                }
+        for tied in notations.iter().flat_map(|&n| children_named(n, "tied")) {
+            if let Some(tie) = self.read_tie(tied) {
+                attachments.ties.push(tie);
             }
         }
         if attachments.ties.is_empty() {
@@ -2338,15 +2363,13 @@ impl Reader {
             }
         }
 
-        if let Some(notations) = notations {
-            // Slurs: `pair_id = number` so the writer's `SlurNumbers::number_for`
-            // re-derives the same `number` (its `preferred = pair_id`). Distinct
-            // numbers for overlapping/nested slurs therefore become distinct
-            // pair_ids, exactly reproduced on re-write.
-            for slur in children_named(notations, "slur") {
-                if let Some(slur) = self.read_slur(slur) {
-                    attachments.slurs.push(slur);
-                }
+        // Slurs: `pair_id = number` so the writer's `SlurNumbers::number_for`
+        // re-derives the same `number` (its `preferred = pair_id`). Distinct
+        // numbers for overlapping/nested slurs therefore become distinct
+        // pair_ids, exactly reproduced on re-write.
+        for slur in notations.iter().flat_map(|&n| children_named(n, "slur")) {
+            if let Some(slur) = self.read_slur(slur) {
+                attachments.slurs.push(slur);
             }
         }
 
@@ -2354,19 +2377,17 @@ impl Reader {
         // open-tuplet state across the measure.
         let time_modification = self.read_time_modification_ratio(note_node);
         let tuplet_elements: Vec<(TupletRole, u32)> = notations
-            .map(|notations| {
-                children_named(notations, "tuplet")
-                    .filter_map(|tuplet| self.read_tuplet_marker(tuplet))
-                    .collect()
-            })
-            .unwrap_or_default();
+            .iter()
+            .flat_map(|&n| children_named(n, "tuplet"))
+            .filter_map(|tuplet| self.read_tuplet_marker(tuplet))
+            .collect();
         attachments.tuplets =
             open_tuplets.resolve(self, &tuplet_elements, time_modification, events);
 
         // Decorations: invert the writer's `decoration_notation` name map from
         // the grouped `<ornaments>`/`<technical>`/`<articulations>` blocks and
         // the bare `<fermata>`/`<arpeggiate>` elements.
-        if let Some(notations) = notations {
+        for notations in notations {
             self.read_tuplet_display_carriers(notations, &mut attachments.decorations);
             self.read_decorations(notations, &mut attachments.decorations);
         }
@@ -2589,15 +2610,11 @@ impl Reader {
 
         // No metronome: foreign MusicXML often carries playback tempo only as
         // `<sound tempo="...">`. Project that to ABC's quarter-note `Q:` form.
-        if child_element(direction, "sound").is_some() {
-            let text = words();
-            let beat = sound_beat;
-            if beat.is_none() && text.is_none() {
-                return None;
-            }
+        // Any other `<sound>` leaves the words what they are without it.
+        if sound_beat.is_some() {
             return Some(TempoModel {
-                text,
-                beat,
+                text: words(),
+                beat: sound_beat,
                 beat_role: TempoBeatRole::PlaybackSoundOnly,
                 source_span: READER_SPAN,
             });
@@ -2832,8 +2849,25 @@ impl Reader {
         // degrees as the bare (optionally accidentalled) digit, mirror an explicit
         // alter as the accidental, and skip a `subtract` (croma's forward grammar
         // has no removal token — dropping it keeps the string parseable and stable).
-        for degree in element_children(harmony).filter(|n| n.tag_name().name() == "degree") {
-            self.append_chord_degree(&mut symbol, degree);
+        let quality_end = symbol.len();
+        let degrees: Vec<String> = children_named(harmony, "degree")
+            .filter_map(|degree| self.chord_degree(degree))
+            .collect();
+        symbol.push_str(&degrees.concat());
+        // A degree right after the root or the quality can read as part of it:
+        // `F#11` is F sharp, `C9` a ninth chord. A space, and `=` for a degree
+        // without an accidental, keep them apart: `F #11`, `C =9`.
+        let reads_back = parse_chord_symbol(&symbol).is_some_and(|chord| {
+            (chord.root_step, chord.root_alter, chord.degrees.len())
+                == (root_step, root_alter, degrees.len())
+        });
+        if !reads_back && let Some(first) = degrees.first() {
+            symbol.truncate(quality_end);
+            symbol.push(' ');
+            if first.starts_with(|ch: char| ch.is_ascii_digit()) {
+                symbol.push('=');
+            }
+            symbol.push_str(&degrees.concat());
         }
 
         // The slash bass, appended last so `parse_chord_symbol` splits it off the
@@ -2852,23 +2886,20 @@ impl Reader {
         Some(symbol)
     }
 
-    /// R2c: append one `<degree>` to a synthesised chord-symbol string, mirroring
-    /// the writer's `parse_chord_degree` token (`[#=b]?digit`). `add`/`alter` emit
+    /// R2c: one `<degree>` of a synthesised chord-symbol string, mirroring the
+    /// writer's `parse_chord_degree` token (`[#=b]?digit`). `add`/`alter` emit
     /// the (optionally accidentalled) value; `subtract` is dropped (no forward
     /// removal syntax) so the string stays round-trip-stable.
-    fn append_chord_degree(&mut self, symbol: &mut String, degree: Node<'_, '_>) {
+    fn chord_degree(&mut self, degree: Node<'_, '_>) -> Option<String> {
         let degree_type = child_text(degree, "degree-type").unwrap_or("add");
         if degree_type == "subtract" {
-            return;
+            return None;
         }
-        let Some(value) = child_text(degree, "degree-value") else {
-            return;
-        };
+        let value = child_text(degree, "degree-value")?;
         let alter = child_text(degree, "degree-alter")
             .and_then(|text| self.parse_alter(text, "degree-alter"))
             .unwrap_or(0);
-        symbol.push_str(degree_accidental(alter));
-        symbol.push_str(value.trim());
+        Some(format!("{}{}", degree_accidental(alter), value.trim()))
     }
 
     /// S5b: invert [`MusicXmlWriter::write_lyrics`] + `syllabic_for_lyric` for one
@@ -4300,7 +4331,7 @@ fn patch_tuplet_ratio(
 /// on both outer and inner when they were opened together (the writer emits the
 /// composite for all inner notes). `outer_actual/outer_normal` is the true outer
 /// ratio now known from the tail note. The inner ratio is `composite ÷ outer`.
-/// All events with pair_id ≠ `outer_pair_id` that currently carry the composite
+/// All events with pair_id > `outer_pair_id` that currently carry the composite
 /// ratio are the inner-tuplet attachments; rewrite them to the inner ratio.
 fn patch_inner_tuplet_ratio(
     events: &mut [TimedEvent],
@@ -4329,7 +4360,9 @@ fn patch_inner_tuplet_ratio(
     };
     for event in events.iter_mut().rev() {
         for tuplet in event.attachments.tuplets.iter_mut() {
-            if tuplet.pair_id != outer_pair_id
+            // Pair ids count up, so an inner tuplet has a greater one; earlier
+            // tuplets of the same ratio are none of the outer's.
+            if tuplet.pair_id > outer_pair_id
                 && tuplet.actual_notes == composite_actual
                 && tuplet.normal_notes == composite_normal
             {
@@ -4994,6 +5027,25 @@ fn voice_staff_map(part_node: Node<'_, '_>) -> std::collections::BTreeMap<String
         }
     }
     map
+}
+
+/// The voice of the next note after `element`, when no `<backup>` comes first.
+fn next_note_voice(element: Node<'_, '_>) -> Option<String> {
+    element
+        .next_siblings()
+        .skip(1)
+        .take_while(|sibling| !sibling.has_tag_name("backup"))
+        .find(|sibling| sibling.has_tag_name("note"))
+        .and_then(note_voice_number)
+}
+
+/// The staff line of a `<clef>` that names none.
+fn default_clef_line(sign: &str) -> &'static str {
+    match sign {
+        "F" => "4",
+        "C" => "3",
+        _ => "2",
+    }
 }
 
 /// The `<divisions>` declared directly inside an `<attributes>` block, if valid
@@ -5789,10 +5841,14 @@ fn mark_clef_cursor_restore_for_abc(
     to: Fraction,
     cursor_restore_base: &mut Option<Fraction>,
 ) {
+    // Without a `<backup>` there is no cursor to restore: the `<forward>` leaves
+    // a gap after the clef.
+    let Some(base) = *cursor_restore_base else {
+        return;
+    };
     if !from.less_than(to) {
         return;
     }
-    let base = cursor_restore_base.unwrap_or(to);
     let pre_backup = subtract_fraction(base, from);
     let cursor_back = subtract_fraction(to, from);
     for event in events.iter_mut().rev() {

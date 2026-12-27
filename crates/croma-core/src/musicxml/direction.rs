@@ -147,14 +147,14 @@ impl<'score> MusicXmlWriter<'score> {
         part: &Part,
     ) {
         for symbol in &attachments.chord_symbols {
-            self.write_chord_symbol(symbol, sequence);
+            self.write_chord_symbol(symbol, sequence, part);
         }
         for symbol in attachments
             .symbols
             .iter()
             .filter(|symbol| symbol.kind == AlignedSymbolKind::ChordSymbol)
         {
-            self.write_plain_chord_symbol(&symbol.text, sequence);
+            self.write_plain_chord_symbol(&symbol.text, sequence, part);
         }
         for annotation in &attachments.annotations {
             let text = annotation_text(annotation);
@@ -165,14 +165,12 @@ impl<'score> MusicXmlWriter<'score> {
                 Some(sequence.staff.value),
             );
         }
-        for symbol in attachments.symbols.iter().filter(|symbol| {
-            matches!(
-                symbol.kind,
-                AlignedSymbolKind::Annotation
-                    | AlignedSymbolKind::Raw
-                    | AlignedSymbolKind::Decoration
-            )
-        }) {
+        // The other kinds are among the annotations and decorations already.
+        for symbol in attachments
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.kind == AlignedSymbolKind::Raw)
+        {
             self.write_direction_words(
                 &symbol.text,
                 None,
@@ -198,6 +196,14 @@ impl<'score> MusicXmlWriter<'score> {
         }
     }
 
+    fn dynamic_wedge_default_placement(&self) -> &'static str {
+        if self.part_has_lyrics {
+            "above"
+        } else {
+            "below"
+        }
+    }
+
     fn write_dynamic(
         &mut self,
         decoration: &DecorationAttachment,
@@ -209,7 +215,7 @@ impl<'score> MusicXmlWriter<'score> {
             "direction",
             &[(
                 "placement",
-                decoration_placement(decoration, dynamic_wedge_default_placement(part)),
+                decoration_placement(decoration, self.dynamic_wedge_default_placement()),
             )],
         );
         self.xml.start("direction-type", &[]);
@@ -261,7 +267,7 @@ impl<'score> MusicXmlWriter<'score> {
             "direction",
             &[(
                 "placement",
-                decoration_placement(decoration, dynamic_wedge_default_placement(part)),
+                decoration_placement(decoration, self.dynamic_wedge_default_placement()),
             )],
         );
         self.xml.start("direction-type", &[]);
@@ -367,15 +373,7 @@ fn decoration_placement(decoration: &DecorationAttachment, default: &'static str
     decoration.placement.map_or(default, placement_name)
 }
 
-fn dynamic_wedge_default_placement(part: &Part) -> &'static str {
-    if part_has_lyrics(part) {
-        "above"
-    } else {
-        "below"
-    }
-}
-
-fn part_has_lyrics(part: &Part) -> bool {
+pub(crate) fn part_has_lyrics(part: &Part) -> bool {
     part.voices.iter().any(|voice| {
         voice.events.iter().any(timed_event_has_lyrics)
             || voice.measures.iter().any(|measure| {

@@ -42,10 +42,15 @@ pub(super) fn upsert_voice_definition(
 fn inherit_voice_definition(voice: &mut VoiceDefinition, earlier: VoiceDefinition) {
     let properties = &mut voice.parsed_properties;
     let inherited = earlier.parsed_properties;
-    properties.name = properties.name.take().or(inherited.name);
-    properties.nm = properties.nm.take().or(inherited.nm);
-    properties.subname = properties.subname.take().or(inherited.subname);
-    properties.snm = properties.snm.take().or(inherited.snm);
+    // `nm=` is another spelling of `name=`, and `snm=` of `subname=`.
+    if properties.name.is_none() && properties.nm.is_none() {
+        properties.name = inherited.name;
+        properties.nm = inherited.nm;
+    }
+    if properties.subname.is_none() && properties.snm.is_none() {
+        properties.subname = inherited.subname;
+        properties.snm = inherited.snm;
+    }
     properties.clef = properties.clef.take().or(inherited.clef);
     properties.stem = properties.stem.take().or(inherited.stem);
     properties.octave = properties.octave.take().or(inherited.octave);

@@ -61,11 +61,13 @@ fn infer_context(source: &str, text: &SourceText, offset: usize) -> Context {
     let line_start = text.line(line_index).map(|l| l.start()).unwrap_or(0);
     let prefix = source.get(line_start..offset).unwrap_or("");
 
-    // A comment takes any text, and so does the value of every field but `U:`,
-    // which names decorations.
+    // A comment takes any text, and so does the value of most fields. `U:` and
+    // `s:` name decorations, and music can follow `V:` on its line.
     let value = prefix.trim_start();
-    if has_open_comment(prefix) || (is_information_field_line(value) && !is_field_line(value, 'U'))
-    {
+    let has_decorations = ['U', 's', 'V']
+        .iter()
+        .any(|&letter| is_field_line(value, letter));
+    if has_open_comment(prefix) || (is_information_field_line(value) && !has_decorations) {
         return Context::None;
     }
 

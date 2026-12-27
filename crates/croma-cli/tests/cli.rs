@@ -32,6 +32,27 @@ fn analyze_prints_the_outline_and_the_harmony_of_the_bars_asked_for() {
 }
 
 #[test]
+fn analyze_and_dump_report_a_parse_error_once() {
+    let dir = TestDir::new("parse-error");
+    let file = dir.path().join("empty.abc");
+    for (source, code) in [
+        ("", "abc.file.empty"),
+        ("% a comment\n", "abc.file.no_tune"),
+    ] {
+        fs::write(&file, source).expect("write the file");
+        for command in [&["analyze"][..], &["dump", "score"], &["dump", "abc"]] {
+            let mut arguments: Vec<_> = command.iter().map(|argument| os(argument)).collect();
+            arguments.extend([os("--diagnostics"), os("json"), file.as_os_str()]);
+            let output = run_croma(arguments);
+            assert!(!output.status.success());
+            let text = String::from_utf8_lossy(&output.stderr).into_owned() + &stdout(&output);
+            assert_eq!(text.matches("\"code\"").count(), 1, "{command:?}\n{text}");
+            assert!(text.contains(code), "{command:?}\n{text}");
+        }
+    }
+}
+
+#[test]
 fn xml_emits_musicxml_to_stdout() {
     let input = basic_abc();
     let output = run_croma([os("xml"), input.as_os_str()]);

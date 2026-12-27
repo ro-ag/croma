@@ -1,7 +1,11 @@
 use crate::diagnostic::{Diagnostic, RecoveryNote, Severity, Span, SpecReference};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
 use crate::model::{
-    AccidentalMark, ClefChangeModel, DecorationAttachment, EventAttachments, Fraction,
-    GraceNoteEvent, Pitch, RestEvent, RestVisibility, Score, SlurRole, StaffId, TimedEvent,
+    AccidentalMark, AlignedSymbol, AlignedSymbolKind, AnnotationPlacementModel, ClefChangeModel,
+    DecorationAttachment, DecorationSourceKind, EventAttachments, Fraction, GraceNoteEvent, Pitch,
+    RestEvent, RestVisibility, Score, SlurRole, StaffId, TextAttachment, TimedEvent,
     TimedEventKind, TimelineEventKind, TupletAttachment, VoiceTimedEvent, XVOICE_SLUR_PAIR_ID_BASE,
 };
 use crate::options::MusicXmlWriteOptions;
@@ -13,6 +17,7 @@ mod direction;
 mod engrave;
 mod grace;
 mod harmony;
+mod ids;
 mod lyric;
 pub(crate) mod notation;
 mod note;
@@ -117,9 +122,83 @@ pub fn write_score_partwise_with_options(
     score: &Score,
     options: MusicXmlWriteOptions,
 ) -> ParseReport<String> {
-    let mut writer = MusicXmlWriter::new(score, options);
+    let score = with_symbol_line_attachments(score);
+    let mut writer = MusicXmlWriter::new(&score, options);
     writer.write();
     ParseReport::new(writer.xml.finish(), writer.diagnostics)
+}
+
+/// The score with the decorations and annotations of its `s:` lines (ABC 2.1
+/// §4.15) among those of the notes they are aligned with, which mean the same.
+fn with_symbol_line_attachments(score: &Score) -> Cow<'_, Score> {
+    let is_attachment = |symbol: &AlignedSymbol| {
+        matches!(
+            symbol.kind,
+            AlignedSymbolKind::Decoration | AlignedSymbolKind::Annotation
+        )
+    };
+    let voices = || score.parts.iter().flat_map(|part| &part.voices);
+    let overlays = voices()
+        .flat_map(|voice| &voice.measures)
+        .flat_map(|measure| &measure.overlays);
+    if !voices()
+        .flat_map(|voice| &voice.events)
+        .map(|event| &event.attachments)
+        .chain(
+            overlays
+                .flat_map(|overlay| &overlay.events)
+                .map(|event| &event.attachments),
+        )
+        .any(|attachments| attachments.symbols.iter().any(is_attachment))
+    {
+        return Cow::Borrowed(score);
+    }
+
+    let convert = |attachments: &mut EventAttachments| {
+        for symbol in std::mem::take(&mut attachments.symbols) {
+            match symbol.kind {
+                AlignedSymbolKind::Decoration => {
+                    attachments.decorations.push(DecorationAttachment {
+                        name: symbol.text,
+                        span: symbol.span,
+                        source_kind: DecorationSourceKind::Named,
+                        placement: None,
+                    });
+                }
+                AlignedSymbolKind::Annotation => {
+                    attachments.annotations.push(TextAttachment {
+                        placement: Some(match symbol.text.chars().next() {
+                            Some('^') => AnnotationPlacementModel::Above,
+                            Some('_') => AnnotationPlacementModel::Below,
+                            Some('<') => AnnotationPlacementModel::Left,
+                            Some('>') => AnnotationPlacementModel::Right,
+                            _ => AnnotationPlacementModel::Free,
+                        }),
+                        text: symbol.text,
+                        span: symbol.span,
+                        musicxml_harmony_text: Default::default(),
+                    });
+                }
+                AlignedSymbolKind::ChordSymbol | AlignedSymbolKind::Raw => {
+                    attachments.symbols.push(symbol);
+                }
+            }
+        }
+    };
+    let mut score = score.clone();
+    for voice in score.parts.iter_mut().flat_map(|part| &mut part.voices) {
+        for event in &mut voice.events {
+            convert(&mut event.attachments);
+        }
+        for measure in &mut voice.measures {
+            for overlay in &mut measure.overlays {
+                for event in &mut overlay.events {
+                    convert(&mut event.attachments);
+                }
+            }
+        }
+    }
+    Cow::Owned(score)
 }
 
 struct MusicXmlWriter<'score> {
@@ -141,6 +220,13 @@ struct MusicXmlWriter<'score> {
     /// Ties are numbered the same way, on their own.
     tie_numbers: SlurNumbers,
     lyric_hyphen_open: Vec<OpenLyricHyphen>,
+    /// The part's tuplets that a bar line left open, with their numbers, by voice.
+    open_tuplets: BTreeMap<String, Vec<(u32, u32)>>,
+    /// Whether the part has lyrics, which move its dynamics above the staff.
+    part_has_lyrics: bool,
+    ids: ids::XmlIds,
+    /// The position of the part being written.
+    part_index: usize,
     /// Per-tuplet-pair bracket decision (`true` = show bracket) for the sequence
     /// currently being written, under `TupletDisplay::EngravingDefault`. Empty
     /// otherwise. Consulted by `write_notations` when the source carried no explicit
@@ -165,6 +251,10 @@ impl<'score> MusicXmlWriter<'score> {
             slur_numbers: SlurNumbers::default(),
             tie_numbers: SlurNumbers::default(),
             lyric_hyphen_open: Vec::new(),
+            open_tuplets: BTreeMap::new(),
+            part_has_lyrics: false,
+            ids: ids::XmlIds::new(score),
+            part_index: 0,
             tuplet_brackets: std::collections::HashMap::new(),
             diagnostics: Vec::new(),
         }
@@ -397,6 +487,7 @@ impl MeasureSequence<'_> {
 
 #[derive(Debug, Default)]
 pub(crate) struct TupletNumbers {
+    /// Each tuplet's pair id and number.
     pairs: Vec<(u32, u32)>,
 }
 
@@ -755,6 +846,19 @@ fn non_integral_duration_warning(span: Span) -> Diagnostic {
     .with_recovery_note(RecoveryNote::new(
         "The duration was truncated to a positive MusicXML duration value.",
     ))
+}
+
+fn octave_out_of_range_warning(span: Span, octave: i8, written: i8) -> Diagnostic {
+    Diagnostic::new(
+        Severity::Warning,
+        "abc.musicxml.pitch.octave_out_of_range",
+        format!("MusicXML has octaves 0 to 9 and cannot write a note in octave {octave}"),
+        span,
+    )
+    .with_spec_reference(musicxml_reference("octave"))
+    .with_recovery_note(RecoveryNote::new(format!(
+        "The note was exported in octave {written}."
+    )))
 }
 
 fn unsupported_note_type_warning(span: Span, duration: Fraction) -> Diagnostic {

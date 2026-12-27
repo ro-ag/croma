@@ -1,21 +1,23 @@
 use super::{MeasureSequence, MusicXmlWriter};
-use crate::model::{HarmonyKindText, TextAttachment};
+use crate::model::{HarmonyKindText, Part, TextAttachment};
 
 impl<'score> MusicXmlWriter<'score> {
     pub(crate) fn write_chord_symbol(
         &mut self,
         symbol: &TextAttachment,
         sequence: &MeasureSequence<'score>,
+        part: &Part,
     ) {
-        self.write_chord_symbol_text(&symbol.text, &symbol.musicxml_harmony_text, sequence);
+        self.write_chord_symbol_text(&symbol.text, &symbol.musicxml_harmony_text, sequence, part);
     }
 
     pub(crate) fn write_plain_chord_symbol(
         &mut self,
         text: &str,
         sequence: &MeasureSequence<'score>,
+        part: &Part,
     ) {
-        self.write_chord_symbol_text(text, &HarmonyKindText::AbcNative, sequence);
+        self.write_chord_symbol_text(text, &HarmonyKindText::AbcNative, sequence, part);
     }
 
     fn write_chord_symbol_text(
@@ -23,8 +25,10 @@ impl<'score> MusicXmlWriter<'score> {
         text: &str,
         musicxml_harmony_text: &HarmonyKindText,
         sequence: &MeasureSequence<'score>,
+        part: &Part,
     ) {
-        if self.write_harmony(text, musicxml_harmony_text) {
+        let staff = (part.staves.len() > 1).then_some(sequence.staff.value);
+        if self.write_harmony(text, musicxml_harmony_text, staff) {
             return;
         }
         let words = text.trim();
@@ -42,6 +46,7 @@ impl<'score> MusicXmlWriter<'score> {
         &mut self,
         text: &str,
         musicxml_harmony_text: &HarmonyKindText,
+        staff: Option<u32>,
     ) -> bool {
         let Some(chord) = parse_chord_symbol(text) else {
             return false;
@@ -89,23 +94,26 @@ impl<'score> MusicXmlWriter<'score> {
             self.xml.text_element("degree-type", "add");
             self.xml.end("degree");
         }
+        if let Some(staff) = staff {
+            self.xml.text_element("staff", &staff.to_string());
+        }
         self.xml.end("harmony");
         true
     }
 }
 
 #[derive(Debug, Clone)]
-struct ParsedChordSymbol {
-    root_step: char,
-    root_alter: i8,
+pub(super) struct ParsedChordSymbol {
+    pub(super) root_step: char,
+    pub(super) root_alter: i8,
     bass_step: Option<char>,
     bass_alter: i8,
     kind: &'static str,
-    degrees: Vec<ChordDegree>,
+    pub(super) degrees: Vec<ChordDegree>,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ChordDegree {
+pub(super) struct ChordDegree {
     value: u8,
     alter: i8,
 }
@@ -202,7 +210,7 @@ const SUSPENDED_TABLE: &[(&str, &str)] = &[
 /// fails to parse or unconsumed text remains, exactly mirroring abc2xml's
 /// pyparsing behaviour (e.g. `Cadd9`, `Cbb`, `NC` are not harmony). A trailing
 /// parenthesised group is suppressed.
-fn parse_chord_symbol(text: &str) -> Option<ParsedChordSymbol> {
+pub(super) fn parse_chord_symbol(text: &str) -> Option<ParsedChordSymbol> {
     let trimmed = text.trim();
     // A trailing parenthesised group is dropped by abc2xml (`C(no3)` -> major).
     let core = match trimmed.find('(') {

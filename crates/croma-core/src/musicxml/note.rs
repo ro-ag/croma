@@ -9,8 +9,8 @@ use super::engrave::beam::{self, BeamInput, BeamSegment, Meter};
 use super::engrave::stem;
 use super::{
     FractionExt, MeasureSequence, MusicXmlWriter, NoteWrite, SequenceEvent, TimeModification,
-    TupletNumbers, unsupported_note_type_warning, unsupported_tuplet_time_modification_warning,
-    variable_chord_duration_export_warning,
+    TupletNumbers, octave_out_of_range_warning, unsupported_note_type_warning,
+    unsupported_tuplet_time_modification_warning, variable_chord_duration_export_warning,
 };
 
 /// The engraving hints computed for one sequence, consumed by the note writer.
@@ -146,7 +146,12 @@ impl<'score> MusicXmlWriter<'score> {
     ) -> Fraction {
         let mut cursor = Fraction::zero();
         let mut last_onset = Fraction::zero();
-        let tuplet_numbers = sequence_tuplet_numbers(sequence);
+        let tuplet_numbers = sequence_tuplet_numbers(
+            sequence,
+            self.open_tuplets
+                .entry(sequence.voice_number.clone())
+                .or_default(),
+        );
         let plan = self.build_engrave_plan(sequence);
         self.tuplet_brackets = plan.brackets;
         for (index, event) in sequence.events.iter().enumerate() {
@@ -260,9 +265,7 @@ impl<'score> MusicXmlWriter<'score> {
                 continue;
             }
             let attachments = event.attachments();
-            let time_modification = TimeModification::composite(&attachments.tuplets)
-                .ok()
-                .flatten();
+            let time_modification = chord_time_modification(attachments);
             let spelling = note_spelling(event.duration(), time_modification);
             let is_rest = event.is_rest();
             inputs.push(BeamInput {
@@ -687,8 +690,12 @@ impl<'score> MusicXmlWriter<'score> {
             && !note.grace
             && let Some(instrument) = &note.attachments.instrument
         {
-            self.xml
-                .empty("instrument", &[("id", instrument.id.as_str())]);
+            let id = self
+                .ids
+                .note_instrument(self.part_index, &instrument.id)
+                .unwrap_or(&instrument.id)
+                .to_owned();
+            self.xml.empty("instrument", &[("id", id.as_str())]);
         }
         self.xml.text_element("voice", &sequence.voice_number);
         if !omit_inexpressible_rest_spelling {
@@ -772,7 +779,8 @@ impl<'score> MusicXmlWriter<'score> {
         if pitch.alter != 0 {
             self.xml.text_element("alter", &pitch.alter.to_string());
         }
-        self.xml.text_element("octave", &pitch.octave.to_string());
+        let octave = self.writable_octave(pitch);
+        self.xml.text_element("octave", &octave.to_string());
         self.xml.end("pitch");
     }
 
@@ -780,13 +788,30 @@ impl<'score> MusicXmlWriter<'score> {
         self.xml.start("unpitched", &[]);
         self.xml
             .text_element("display-step", &pitch.step.to_string());
-        self.xml
-            .text_element("display-octave", &pitch.octave.to_string());
+        let octave = self.writable_octave(pitch);
+        self.xml.text_element("display-octave", &octave.to_string());
         self.xml.end("unpitched");
     }
 
+    /// The pitch's octave, moved into the 0 to 9 that MusicXML allows.
+    fn writable_octave(&mut self, pitch: &Pitch) -> i8 {
+        let octave = pitch.octave.clamp(0, 9);
+        if octave != pitch.octave {
+            self.diagnostics.push(octave_out_of_range_warning(
+                pitch.spelling_source,
+                pitch.octave,
+                octave,
+            ));
+        }
+        octave
+    }
+
     fn write_ties(&mut self, ties: &[crate::model::TieAttachment]) {
-        for tie in ties {
+        // A note has at most one `<tie>` of each type, however many arcs it has.
+        for (index, tie) in ties.iter().enumerate() {
+            if ties[..index].iter().any(|earlier| earlier.role == tie.role) {
+                continue;
+            }
             self.xml.empty(
                 "tie",
                 &[(
@@ -828,9 +853,15 @@ fn ordered_tuplet_notation_attachments(attachments: &EventAttachments) -> EventA
     ordered
 }
 
-fn sequence_tuplet_numbers(sequence: &MeasureSequence<'_>) -> TupletNumbers {
-    let mut numbers = TupletNumbers::default();
-    let mut active = Vec::<(u32, u32)>::new();
+/// The `<tuplet number>` of each tuplet in the sequence. `active` holds the
+/// voice's tuplets that an earlier measure left open.
+fn sequence_tuplet_numbers(
+    sequence: &MeasureSequence<'_>,
+    active: &mut Vec<(u32, u32)>,
+) -> TupletNumbers {
+    let mut numbers = TupletNumbers {
+        pairs: active.clone(),
+    };
 
     for event in &sequence.events {
         let mut starts = event
@@ -848,7 +879,7 @@ fn sequence_tuplet_numbers(sequence: &MeasureSequence<'_>) -> TupletNumbers {
             {
                 continue;
             }
-            let number = next_tuplet_number(&active);
+            let number = next_tuplet_number(active);
             numbers.pairs.push((tuplet.pair_id, number));
             active.push((tuplet.pair_id, number));
         }

@@ -391,3 +391,13 @@ fn the_long_tuplet_decoration_gets_its_short_spelling() {
     assert!(xml(long).is_some_and(|xml| xml.contains("bracket=\"yes\"")));
     assert_eq!(xml(long), xml(&short));
 }
+
+#[test]
+fn an_indented_long_carrier_directive_keeps_its_indent() {
+    let long = "X:1\n  %%croma-musicxml-instrument id=\"P1-I1\" name=\"Drum\" channel=10\nL:1/4\nK:C\n[I:croma-note-instrument id=\"P1-I1\"]C|\n";
+    let fixed = auto_fix(long, FormatOptions::default()).output;
+    assert!(
+        fixed.contains("%%cr in id=\"P1-I1\" name=\"Drum\" channel=10\n"),
+        "{fixed}"
+    );
+}

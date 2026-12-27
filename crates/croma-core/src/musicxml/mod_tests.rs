@@ -4472,12 +4472,17 @@ fn oversized_octave_and_clef_shifts_clamp_instead_of_panicking() {
     // `V:1 clef=treble+15 octave=125` used to overflow the per-note i8
     // base+shift addition (debug panic). The shift now clamps: the +15
     // suffix gives +2, `octave=125` clamps to +9 (abc2xml's effective
-    // single-digit domain), total +11, so C (octave 4) lands at octave 15.
+    // single-digit domain), total +11, so C (octave 4) lands at octave 15, which
+    // MusicXML does not have: 9 is written and the change reported.
     let export = export_musicxml("X:1\nL:1/4\nK:C\nV:1 clef=treble+15 octave=125\nC2 C2|\n")
         .expect("oversized voice shifts should export");
     assert_balanced_xml(&export.musicxml);
     assert!(
-        export.musicxml.contains("<octave>15</octave>"),
+        export.musicxml.contains("<octave>9</octave>")
+            && export
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("octave 15")),
         "clef +15 (+2) and octave=125 (clamped +9) should shift C to octave 15"
     );
 
@@ -4487,7 +4492,11 @@ fn oversized_octave_and_clef_shifts_clamp_instead_of_panicking() {
         .expect("oversized K: octave should export");
     assert_balanced_xml(&export.musicxml);
     assert!(
-        export.musicxml.contains("<octave>13</octave>"),
+        export.musicxml.contains("<octave>9</octave>")
+            && export
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("octave 13")),
         "octave=99999 on K: should clamp to +9 and shift C to octave 13"
     );
 

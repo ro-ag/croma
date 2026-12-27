@@ -528,6 +528,305 @@ fn clef_none_is_written() {
     );
 }
 
+/// The body of a tune in C with a quarter unit note and 4/4.
+fn tune(body: &str) -> String {
+    format!("X:1\nM:4/4\nL:1/4\nK:C\n{body}\n")
+}
+
+#[test]
+fn attachments_of_chord_notes_stay_with_the_chord() {
+    // After-grace notes once.
+    let xml = clean_xml(&tune("[CE][I:cr ag]{g}|"));
+    assert_eq!(notes(&xml), "C4 +E4 ~G5");
+    // Directions after the whole grace chord.
+    let xml = clean_xml(&tune("{[!f!CE]}D|"));
+    assert!(xml.find("<dynamics>") > xml.rfind("<grace"), "{xml}");
+    // What follows the last note of a chord belongs to no note.
+    let (xml, codes) = xml_and_codes(&tune("[C !f!] D|"));
+    assert!(!xml.contains("<dynamics>"), "{xml}");
+    assert_eq!(codes, ["abc.music.trailing_chord_attachment"]);
+}
+
+#[test]
+fn changes_in_an_overlay_come_before_the_notes_at_their_onset() {
+    let xml = clean_xml(&tune("C2 E2 & [K:G] F4|"));
+    assert_has(&xml, &["<fifths>1</fifths>"]);
+    assert!(xml.find("<fifths>1</fifths>") < xml.find("<note>"), "{xml}");
+    assert_eq!(notes(&xml), "C4 E4 F#4");
+}
+
+#[test]
+fn cross_voice_slurs_on_chords_are_written_once() {
+    let abc = "X:1\nM:4/4\nL:1/4\n%%score (1 2)\nK:C\nV:1\n[I:cr xs pair=1 role=start][CE] D E F|\n\
+               V:2\n[I:cr xs pair=1 role=stop]G A B c|\n";
+    let written = rewrite(abc);
+    assert_has(&written, &["[I:cr xs pair=1 role=start][CE]2"]);
+    assert_eq!(count(&written, "(["), 0, "{written}");
+    assert_stable(&written);
+}
+
+#[test]
+fn continued_score_directives_are_written_on_one_line() {
+    let abc = "X:1\nI:score (1 2)\n+: (3 4)\nK:C\nV:1\nC|\nV:2\nD|\nV:3\nE|\nV:4\nF|\n";
+    assert_has(&rewrite(abc), &["%%score (1 2) (3 4)\n"]);
+}
+
+#[test]
+fn malformed_header_meters_and_keys_are_reported() {
+    let (_, codes) = xml_and_codes("X:1\nM:bad\nK:???\nC|\n");
+    assert_eq!(codes, ["abc.field.invalid_m", "abc.field.invalid_k"]);
+}
+
+#[test]
+fn midi_between_two_lines_of_a_voice_is_the_voices() {
+    let abc = "X:1\nV:1 name=\"Violin\"\nV:2 name=\"Cello\"\n%%MIDI program 42\nV:2 clef=bass\n\
+               K:C\nV:1\nC|\nV:2\nC,|\n";
+    let (xml, _) = xml_and_codes(abc);
+    assert_has(&xml, &["<score-instrument id=\"P2-I1\">"]);
+    assert!(!xml.contains("P1-I1"), "{xml}");
+}
+
+#[test]
+fn a_later_nm_replaces_an_earlier_name() {
+    let xml = clean_xml("X:1\nV:1 name=\"Violin\"\nV:1 nm=\"Vln\"\nK:C\nC|\n");
+    assert_has(&xml, &["<part-name>Vln</part-name>"]);
+}
+
+#[test]
+fn unison_ties_carry_their_accidental_once() {
+    let (xml, _) = xml_and_codes(&tune("[^F4 ^F4]-|{=F} F4|"));
+    assert_eq!(notes(measure(&xml, 2)), "~F4 F4");
+}
+
+#[test]
+fn a_key_change_adds_to_an_explicit_key() {
+    let abc = "X:1\nM:4/4\nL:1/4\nK:exp ^f\nF4|[K:_b] F2 B2|\n";
+    assert_eq!(notes(measure(&clean_xml(abc), 2)), "F#4 Bb4");
+}
+
+#[test]
+fn symbol_lines_mean_what_the_same_marks_mean_in_the_music() {
+    let xml = clean_xml(&tune("C D E F|\ns: !f! !fermata! \"^slow\" \"B\\u266d\""));
+    assert_has(
+        &xml,
+        &[
+            "<dynamics><f/></dynamics>",
+            "<fermata type=\"upright\"/>",
+            "<direction placement=\"above\"><direction-type><words>slow</words>",
+            "<words>B\u{266d}</words>",
+        ],
+    );
+    let written = rewrite(&tune("C D E F|\ns: \"Caf\\'e\" * * *"));
+    assert_eq!(rewrite(&written), written);
+    assert_has(&clean_xml(&written), &["<words>Caf\u{e9}</words>"]);
+}
+
+#[test]
+fn long_carriers_on_their_own_line_are_reported() {
+    let abc = "X:1\nI:croma-time-symbol symbol=cut\nM:2/2\nL:1/4\nK:C\n\
+               %%croma-musicxml-instrument id=\"P1-I1\" name=\"Drum\" channel=10\nC D E F|\n";
+    let (xml, codes) = xml_and_codes(abc);
+    assert_eq!(codes, ["abc.lower.deprecated_carrier_spelling"; 2]);
+    assert_has(&xml, &["<time symbol=\"cut\">"]);
+    let short = "X:1\n%%cr ts symbol=cut\nM:2/2\nL:1/4\nK:C\n%%cr in id=\"P1-I1\" name=\"Drum\" \
+                 channel=10\nC D E F|\n";
+    assert_has(
+        &clean_xml(short),
+        &["<time symbol=\"cut\">", "<score-instrument id=\"P1-I1\">"],
+    );
+}
+
+#[test]
+fn overlay_ties_cross_an_opening_barline() {
+    let xml = clean_xml(&tune("C4 & ^D4-|\n|:E4 & D4|"));
+    assert_eq!(notes(measure(&xml, 2)), "E4 D#4");
+    assert_has(measure(&xml, 2), &["<tie type=\"stop\"/>"]);
+}
+
+#[test]
+fn a_slur_from_grace_notes_ends_on_its_rest() {
+    let xml = clean_xml(&tune("C ({g}z) D E|"));
+    assert_eq!(count(&xml, "<slur type=\"start\""), 1);
+    let rest = xml.split("<rest/>").nth(1).expect("a rest");
+    let rest = rest.split("</note>").next().expect("a note");
+    assert_has(rest, &["<slur type=\"stop\""]);
+}
+
+#[test]
+fn tempo_text_keeps_the_order_it_was_written_in() {
+    let (xml, _) = xml_and_codes(&tune("C D E F|[Q:\"Allegro\" ma non troppo] G A B c|"));
+    assert_has(&xml, &["<words>Allegro ma non troppo</words>"]);
+}
+
+#[test]
+fn ending_numbers_that_cannot_be_are_reported() {
+    let (xml, codes) = xml_and_codes(&tune("|:C4|[3-1 D4:|[0-2 E4|]"));
+    assert_has(&xml, &["<ending number=\"1,2,3\" type=\"start\">"]);
+    assert!(!xml.contains("number=\"\""), "{xml}");
+    assert!(
+        codes.contains(&"abc.music.invalid_repeat_ending"),
+        "{codes:?}"
+    );
+}
+
+#[test]
+fn text_blocks_can_have_blank_lines() {
+    let block = "CDEF|\n%%begintext\nOne\n\nTwo\n%%endtext\nGABc|";
+    assert_eq!(count(&clean_xml(&tune(block)), "<measure "), 2);
+    // Without its end, the block stops at the blank line as the tune does.
+    let open = tune("CDEF|\n%%begintext\nOne\n\n") + &tune("GABc|") + "%%endtext\n";
+    assert_eq!(notes(&xml_and_codes(&open).0), "C4 D4 E4 F4");
+}
+
+#[test]
+fn placed_marks_of_chord_notes_are_written_before_the_chord() {
+    let written = rewrite(&tune("[I:cr dp=a][C!f!E] G A B|"));
+    assert_has(&written, &["[I:cr dp=a]!f![CE]2 G2"]);
+    assert_stable(&written);
+}
+
+#[test]
+fn overlay_chords_and_their_tuplets_are_written_whole() {
+    let written = rewrite(&tune("C2 D2 & (3[CE][DF][EG] z2|"));
+    assert_has(&written, &["& (3:2:3[CE]2 [DF]2 [EG]2 z4"]);
+    assert_stable(&written);
+    let written = rewrite(&tune("C2 D2 & [C!trill!(E]2 [D)F]2|"));
+    assert_has(&written, &["!trill!"]);
+    assert_eq!(count(&clean_xml(&written), "<slur "), 2, "{written}");
+    assert_stable(&written);
+}
+
+#[test]
+fn section_labels_with_brackets_have_their_own_line() {
+    let written = rewrite("X:1\nM:4/4\nL:1/4\nQ:\"a]b\" 1/4=120\nK:C\nP:A[1]\nC D E F|\n");
+    assert_has(&written, &["\nP:A[1]\n"]);
+    assert_stable(&written);
+}
+
+#[test]
+fn header_key_modifiers_go_to_the_first_voice_there_is() {
+    // Voices of the header, and a voice that only the body names.
+    let abc = "X:1\nM:4/4\nL:1/4\nV:S\nV:B\nK:C octave=1\nV:S\nC D E F|\nV:B\nC D E F|\n";
+    let written = rewrite(abc);
+    assert!(!written.contains("V:1"), "{written}");
+    assert_stable(&written);
+    let xml = clean_xml("X:1\nM:4/4\nL:1/4\nK:C clef=bass\nV:Bass\nC,4|\n");
+    assert_eq!(count(&xml, "<part "), 1);
+    assert_has(&xml, &["<sign>F</sign>"]);
+}
+
+#[test]
+fn voice_names_are_text_strings() {
+    let xml = clean_xml("X:1\nV:1 name=\"Fl\\\"ote\"\nK:C\nC|\n");
+    assert_has(&xml, &["<part-name>Fl\u{f6}te</part-name>"]);
+}
+
+#[test]
+fn chords_and_grace_groups_nest_to_a_limit() {
+    let nested = tune(&format!("{}C{}|", "[{".repeat(20_000), "}]".repeat(20_000)));
+    let report = parse_document(&nested, ParseOptions::default());
+    assert!(!report.diagnostics.is_empty());
+}
+
+#[test]
+fn a_change_back_to_the_header_key_and_meter_is_written() {
+    let abc = "X:1\nM:4/4\nL:1/4\nK:D\nV:1\nD4|F4|\nV:2\n\
+               [I:cr ik fifths=0][I:cr im display=3/4] C3|[K:D][M:4/4] F4|\n";
+    let xml = clean_xml(abc);
+    let second = xml.split("<part id=\"P2\">").nth(1).expect("two parts");
+    assert_has(
+        measure(second, 2),
+        &["<fifths>2</fifths>", "<beats>4</beats>"],
+    );
+    assert_eq!(notes(measure(second, 2)), "F#4");
+}
+
+#[test]
+fn grace_notes_at_a_bar_end_go_with_the_right_note() {
+    // A marked group in mid-measure says nothing about the next one.
+    let xml = clean_xml(&tune("C[I:cr ag]{de} D E {fg}|A4|"));
+    assert_eq!(notes(measure(&xml, 1)), "C4 ~D5 ~E5 D4 E4");
+    assert_eq!(notes(measure(&xml, 2)), "~F5 ~G5 A4");
+    // The notes of a chord count once towards a full measure.
+    let xml = clean_xml(&tune("[CEG] D {g}|E F G A|"));
+    assert_eq!(notes(measure(&xml, 2)), "~G5 E4 F4 G4 A4");
+}
+
+#[test]
+fn quoted_measure_numbers_and_invisible_grace_rests_are_kept() {
+    let written = rewrite(&tune("[I:cr mn n=\"\\\"0\\\"\"] C D E F|"));
+    assert_has(&written, &["[I:cr mn n=\"\\\"0\\\"\"]"]);
+    assert_stable(&written);
+    assert_has(&rewrite(&tune("{x}C D E F|")), &["{x}C2"]);
+}
+
+#[test]
+fn tuplets_that_cross_a_bar_line_keep_their_numbers() {
+    let mark = |id: u32, role: &str| format!("[I:cr tu id={id} actual=3 normal=2 role={role}]");
+    let xml = clean_xml(&tune(&format!(
+        "{}C {}D|{}E {}F|",
+        mark(1, "start"),
+        mark(2, "start"),
+        mark(2, "stop"),
+        mark(1, "stop")
+    )));
+    let second = measure(&xml, 2);
+    let stop = |n: u32| second.find(&format!("<tuplet type=\"stop\" number=\"{n}\"/>"));
+    assert!(stop(2).is_some() && stop(2) < stop(1), "{second}");
+}
+
+#[test]
+fn a_note_has_one_tie_element_of_each_type() {
+    let xml = clean_xml(&tune("[C-C-] [CC] z2|"));
+    for note in xml.split("<note>").skip(1) {
+        assert!(count(note, "<tie type=\"start\"/>") <= 1, "{note}");
+        assert!(count(note, "<tie type=\"stop\"/>") <= 1, "{note}");
+    }
+}
+
+#[test]
+fn octaves_that_musicxml_does_not_have_are_reported() {
+    let (xml, codes) = xml_and_codes(&tune("C,,,,, c'''''|"));
+    assert_eq!(notes(&xml), "C0 C9");
+    assert_eq!(codes, ["abc.musicxml.pitch.octave_out_of_range"; 2]);
+}
+
+#[test]
+fn xml_ids_are_valid_and_unique() {
+    let abc = "X:1\nL:1/4\nK:C\n%%cr in id=\"1 2\" name=\"Snare\" channel=10\n\
+               %%cr in id=\"P1\" name=\"Kick\" channel=10\n[I:cr ni id=\"1 2\"]C \
+               [I:cr ni id=\"P1\"]D|\n";
+    let xml = clean_xml(abc);
+    let ids: Vec<&str> = xml
+        .split("<score-instrument id=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    assert_eq!(ids, ["P1_2", "P1_3"]);
+    for id in ids {
+        assert_eq!(count(&xml, &format!("<instrument id=\"{id}\"/>")), 1);
+    }
+}
+
+#[test]
+fn chord_symbols_name_their_staff() {
+    let abc = "X:1\n%%score {P1 P1#2}\nM:4/4\nL:1/4\nK:C\nV:P1\nC D E F|\nV:P1#2 clef=bass\n\"G7\"G, A, B, C|\n";
+    assert_has(&clean_xml(abc), &["<staff>2</staff></harmony>"]);
+}
+
+#[test]
+fn engraving_knows_the_parts_meter_and_tremolos() {
+    let abc = "X:1\nM:4/4\nL:1/8\nK:C\nV:1\nCDEF GABC|\nV:2\n[I:cr im display=6/8]CDEFGA|\n";
+    let xml = engraved(abc);
+    let second = xml.split("<part id=\"P2\">").nth(1).expect("two parts");
+    assert_eq!(count(second, ">begin</beam>"), 2, "{second}");
+    let tremolo = "X:1\nM:4/4\nL:1/8\nK:C\n!musicxml-tremolo-start-2-tm-2-1!C \
+                   !musicxml-tremolo-stop-2-tm-2-1!E z6|\n";
+    let xml = engraved(tremolo);
+    assert_eq!(count(&xml, "<type>quarter</type>"), 2);
+    assert!(!xml.contains("<beam"), "{xml}");
+}
+
 #[cfg(feature = "musicxml-reader")]
 mod reading_musicxml {
     use super::*;
@@ -798,5 +1097,133 @@ mod reading_musicxml {
         );
         let (_, abc) = read(&part("", &(grace + &note("D", 18, ""))));
         assert_has(&abc, &["{C4294967295/2147483648}D2"]);
+    }
+
+    #[test]
+    fn a_note_can_have_several_notations() {
+        let marks = "<notations><slur type=\"start\" number=\"1\"/></notations>\
+                 <notations><articulations><staccato/></articulations></notations>";
+        let stop = "<notations><slur type=\"stop\" number=\"1\"/></notations>";
+        let (_, abc) = read(&part("", &(note("C", 18, marks) + &note("D", 18, stop))));
+        assert_has(&abc, &["C2 D2)"]);
+        assert!(abc.contains('.') || abc.contains("!staccato!"), "{abc}");
+    }
+
+    #[test]
+    fn a_forward_after_a_clef_is_only_a_gap() {
+        let clef = "<attributes><clef><sign>F</sign></clef></attributes>";
+        let music = format!(
+            "{}{clef}<forward><duration>18</duration></forward>{}",
+            note("C", 18, ""),
+            note("D", 18, "")
+        );
+        let (xml, _) = read(&part("", &music));
+        assert!(!xml.contains("<backup>"), "{xml}");
+        // An F clef without a line is on the fourth.
+        assert_has(&xml, &["<sign>F</sign><line>4</line>", "<forward>"]);
+    }
+
+    #[test]
+    fn a_forward_belongs_to_the_voice_that_follows_it() {
+        let voice2 = note("E", 36, "").replace("<voice>1", "<voice>2");
+        for named in ["", "<voice>2</voice>"] {
+            let music = format!(
+                "{}<backup><duration>18</duration></backup>\
+                 <forward><duration>36</duration>{named}</forward>{voice2}",
+                note("C", 18, "")
+            );
+            let (_, abc) = read(&part("", &music));
+            assert_eq!(count(&abc, "[I:cr mf]"), 1, "{abc}");
+            assert_has(&abc, &["\nC2\n", "[I:cr mf]x4 E4"]);
+        }
+    }
+
+    #[test]
+    fn harmony_belongs_to_the_note_it_stands_before() {
+        let harmony =
+            "<harmony><root><root-step>G</root-step></root><kind>dominant</kind></harmony>";
+        let voice2 = note("E", 18, "").replace("<voice>1", "<voice>2");
+        let music = format!(
+            "{}<backup><duration>18</duration></backup>{harmony}{voice2}",
+            note("C", 18, "")
+        );
+        let (_, abc) = read(&part("", &music));
+        assert_has(&abc, &["\"G7\"E2"]);
+    }
+
+    #[test]
+    fn degrees_do_not_become_part_of_the_root_or_the_quality() {
+        for (step, kind, value, alter) in [
+            ("F", "major", 11, 1),
+            ("C", "major", 9, 0),
+            ("C", "major", 9, -1),
+            ("C", "minor", 7, 0),
+            ("C", "dominant", 9, 0),
+        ] {
+            let harmony = format!(
+                "<harmony><root><root-step>{step}</root-step></root><kind>{kind}</kind>\
+                 <degree><degree-value>{value}</degree-value><degree-alter>{alter}</degree-alter>\
+                 <degree-type>add</degree-type></degree></harmony>"
+            );
+            let (xml, abc) = read(&part("", &(harmony.clone() + &note("C", 18, ""))));
+            for xml in [xml, clean_xml(&abc)] {
+                assert_has(
+                    &xml,
+                    &[&compact(&harmony.replace(&" ".repeat(17), "")).replace("</harmony>", "")],
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn words_beside_a_sound_without_a_tempo_are_kept() {
+        let words = "<direction><direction-type><words>dolce</words></direction-type>\
+                 <sound dynamics=\"60\"/></direction>";
+        let (_, abc) = read(&part("", &(words.to_owned() + &note("C", 18, ""))));
+        assert_has(&abc, &["dolce"]);
+    }
+
+    #[test]
+    fn part_groups_are_limited() {
+        let group = |n: u32, kind: &str| {
+            format!(
+                "<part-group number=\"{n}\" type=\"{kind}\">\
+                                          <group-symbol>bracket</group-symbol></part-group>"
+            )
+        };
+        let mut list: String = (1..=5000).map(|n| group(n, "start")).collect();
+        list += "<score-part id=\"P1\"/>";
+        list.extend((1..=5000).rev().map(|n| group(n, "stop")));
+        let xml = format!("<score-partwise><part-list>{list}</part-list></score-partwise>");
+        let report = read_musicxml(&xml);
+        assert_eq!(
+            report.diagnostics[0].code,
+            "musicxml.read.too_many_part_groups"
+        );
+    }
+
+    #[test]
+    fn an_earlier_tuplet_keeps_its_ratio() {
+        let tuplet = |ratio: (u32, u32), marks: &str| {
+            let time = format!(
+                "<type>eighth</type><time-modification><actual-notes>{}</actual-notes>\
+             <normal-notes>{}</normal-notes></time-modification><notations>{marks}</notations>",
+                ratio.0, ratio.1
+            );
+            note("C", 4, &time)
+        };
+        let mark = |kind: &str, n: u32| format!("<tuplet type=\"{kind}\" number=\"{n}\"/>");
+        let both = mark("start", 1) + &mark("start", 2);
+        let music = [
+            tuplet((9, 4), &mark("start", 1)),
+            tuplet((9, 4), &mark("stop", 1)),
+            tuplet((9, 4), &both),
+            tuplet((9, 4), &mark("stop", 2)),
+            tuplet((3, 2), ""),
+            tuplet((3, 2), &mark("stop", 1)),
+        ]
+        .concat();
+        let (xml, _) = read(&part("", &music));
+        assert_eq!(count(&xml, "<actual-notes>9</actual-notes>"), 4, "{xml}");
     }
 }
