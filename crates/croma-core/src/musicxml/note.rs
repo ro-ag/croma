@@ -8,8 +8,8 @@ use crate::model::{
 use super::engrave::beam::{self, BeamInput, BeamSegment, Meter};
 use super::engrave::stem;
 use super::{
-    FractionExt, MeasureSequence, MusicXmlWriter, NoteWrite, SequenceEvent, TimeModification,
-    TupletNumbers, octave_out_of_range_warning, unsupported_note_type_warning,
+    FractionExt, MeasureChange, MeasureSequence, MusicXmlWriter, NoteWrite, SequenceEvent,
+    TimeModification, TupletNumbers, octave_out_of_range_warning, unsupported_note_type_warning,
     unsupported_tuplet_time_modification_warning, variable_chord_duration_export_warning,
 };
 
@@ -225,6 +225,34 @@ impl<'score> MusicXmlWriter<'score> {
             }
         }
         cursor
+    }
+
+    /// Write a key or meter change, which holds for the whole part, unless another
+    /// voice of the part has written the same one at the same place.
+    fn write_change_once(
+        &mut self,
+        onset: Fraction,
+        sequence: &MeasureSequence<'score>,
+        write: impl FnOnce(&mut Self),
+    ) {
+        let start = self.xml.output.len();
+        write(self);
+        let written = &self.xml.output[start..];
+        let repeated = self.measure_changes.iter().any(|change| {
+            change.onset == onset
+                && change.voice_number != sequence.voice_number
+                && change.xml == written
+        });
+        if repeated {
+            self.xml.output.truncate(start);
+        } else {
+            let change = MeasureChange {
+                onset,
+                voice_number: sequence.voice_number.clone(),
+                xml: written.to_owned(),
+            };
+            self.measure_changes.push(change);
+        }
     }
 
     /// Compute the engraving plan (beams, tuplet brackets, stems, multi-voice rest
@@ -443,11 +471,15 @@ impl<'score> MusicXmlWriter<'score> {
                 // is reached once measure_sequences admits these).
                 TimedEventKind::KeyChange(key) => {
                     self.active_key = Some(key.clone());
-                    self.write_mid_tune_key(key);
+                    self.write_change_once(timed.onset, sequence, |writer| {
+                        writer.write_mid_tune_key(key);
+                    });
                 }
                 TimedEventKind::MeterChange(meter) => {
                     self.active_meter = Some(meter.clone());
-                    self.write_mid_tune_meter(meter);
+                    self.write_change_once(timed.onset, sequence, |writer| {
+                        writer.write_mid_tune_meter(meter);
+                    });
                 }
                 TimedEventKind::ClefChange(clef) => {
                     if let Some(cursor_back) = clef.musicxml_cursor_back {

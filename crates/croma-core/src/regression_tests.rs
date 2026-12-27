@@ -776,6 +776,25 @@ fn tuplets_that_cross_a_bar_line_keep_their_numbers() {
 }
 
 #[test]
+fn a_change_that_every_voice_has_is_written_once() {
+    let abc = |first: &str, second: &str| {
+        format!(
+            "X:1\n%%score {{P1 P1#5}}\nM:3/4\nL:1/4\nK:C\nV:P1\nc3|{first} c2|c2|\n\
+             V:P1#5 clef=bass\nC,3|{second} C,2|C,2|\n"
+        )
+    };
+    let xml = clean_xml(&abc("[M:2/4][K:G]", "[M:2/4][K:G]"));
+    let second = measure(&xml, 2);
+    assert_eq!(count(second, "<time>"), 1, "{second}");
+    assert_eq!(count(second, "<key>"), 1, "{second}");
+    let xml = clean_xml(&abc("[K:exp ^f]", "[K:exp ^f]"));
+    assert_eq!(count(measure(&xml, 2), "<key>"), 1);
+    // Voices that differ each write their own.
+    let xml = clean_xml(&abc("[M:2/4][K:G]", "[M:2/4][K:D]"));
+    assert_eq!(count(measure(&xml, 2), "<key>"), 2);
+}
+
+#[test]
 fn a_note_has_one_tie_element_of_each_type() {
     let xml = clean_xml(&tune("[C-C-] [CC] z2|"));
     for note in xml.split("<note>").skip(1) {

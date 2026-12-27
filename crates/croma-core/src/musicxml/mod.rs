@@ -201,6 +201,13 @@ fn with_symbol_line_attachments(score: &Score) -> Cow<'_, Score> {
     Cow::Owned(score)
 }
 
+/// A key or meter change as written: the voice it came from and its XML.
+struct MeasureChange {
+    onset: Fraction,
+    voice_number: String,
+    xml: String,
+}
+
 struct MusicXmlWriter<'score> {
     score: &'score Score,
     options: MusicXmlWriteOptions,
@@ -225,6 +232,8 @@ struct MusicXmlWriter<'score> {
     /// Whether the part has lyrics, which move its dynamics above the staff.
     part_has_lyrics: bool,
     ids: ids::XmlIds,
+    /// The key and meter changes written in the current measure.
+    measure_changes: Vec<MeasureChange>,
     /// The position of the part being written.
     part_index: usize,
     /// Per-tuplet-pair bracket decision (`true` = show bracket) for the sequence
@@ -254,6 +263,7 @@ impl<'score> MusicXmlWriter<'score> {
             open_tuplets: BTreeMap::new(),
             part_has_lyrics: false,
             ids: ids::XmlIds::new(score),
+            measure_changes: Vec::new(),
             part_index: 0,
             tuplet_brackets: std::collections::HashMap::new(),
             diagnostics: Vec::new(),

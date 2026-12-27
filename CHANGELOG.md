@@ -71,7 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per side; ending lists such as `1,2,3`; characters XML cannot hold are removed;
   mid-tune tempos with unusual beats; playback-only tempos; directions on inner
   chord notes; `clef=none`; volume and pan in range; decorations and annotations of
-  `s:` lines as such, not as words; `<staff>` in `<harmony>`; tuplet numbers across bar
+  `s:` lines as such, not as words; a key or meter change that all voices of a part
+  have, once; `<staff>` in `<harmony>`; tuplet numbers across bar
   lines; valid and unique ids; at most one `<tie>` of each type; octaves outside 0
   to 9 are moved into range with a warning. With `--engrave`, beams and stems follow
   mid-tune meter and clef changes, a part's own meter, and tremolos. Long scores are

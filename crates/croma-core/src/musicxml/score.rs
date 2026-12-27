@@ -207,6 +207,7 @@ impl<'score> MusicXmlWriter<'score> {
         let overlay_voice_numbers = overlay_voice_numbers(part, &voice_numbers);
         let ending_stops = ending_stop_schedule(&index, &measure_ids);
         for (measure_position, measure_id) in measure_ids.iter().enumerate() {
+            self.measure_changes.clear();
             let measure_refs = index.measures(*measure_id);
             let number = measure_display_number(&measure_refs, *measure_id);
             self.xml.start("measure", &[("number", number.as_str())]);
