@@ -8,7 +8,8 @@ use crate::Score;
 use crate::analysis::bar_ranges;
 use crate::analysis::music::{bars, sounding, ticks, transposition};
 use crate::model::{
-    BarlineKind, Fraction, Pitch, RepeatEndingPartModel, TimedEventKind, TimelineEventKind, Voice,
+    AlignedSymbol, AlignedSymbolKind, BarlineKind, EventAttachments, Fraction, Pitch,
+    RepeatEndingPartModel, TimedEventKind, TimelineEventKind, Voice,
 };
 
 /// Something that changes or stands at a bar.
@@ -236,6 +237,7 @@ fn voice_outline(
     }
     for measure in &voice.measures {
         for event in measure.overlays.iter().flat_map(|overlay| &overlay.events) {
+            has_lyrics |= !event.attachments.lyrics.is_empty() || !event.lyrics.is_empty();
             if let TimelineEventKind::Note {
                 step,
                 octave,
@@ -272,6 +274,11 @@ fn voice_outline(
     }
 }
 
+fn has_chord_symbol(marks: &EventAttachments) -> bool {
+    let aligned = |symbol: &AlignedSymbol| symbol.kind == AlignedSymbolKind::ChordSymbol;
+    !marks.chord_symbols.is_empty() || marks.symbols.iter().any(aligned)
+}
+
 /// Adds the changes a voice writes; other voices repeat them.
 fn changes_of(voice: &Voice, found: &mut ScoreOutline) {
     let mut note = |bar: u32, text: String| {
@@ -280,10 +287,13 @@ fn changes_of(voice: &Voice, found: &mut ScoreOutline) {
             found.changes.push(change);
         }
     };
-    let mut has_symbols = false;
+    let mut has_symbols = (voice.measures.iter())
+        .flat_map(|measure| &measure.overlays)
+        .flat_map(|overlay| &overlay.events)
+        .any(|event| has_chord_symbol(&event.attachments));
     for event in &voice.events {
         let bar = event.measure.index.saturating_add(1);
-        has_symbols |= !event.attachments.chord_symbols.is_empty();
+        has_symbols |= has_chord_symbol(&event.attachments);
         match &event.kind {
             TimedEventKind::MeterChange(meter) => note(bar, format!("M:{}", meter.display)),
             TimedEventKind::KeyChange(key) => note(bar, format!("K:{}", key.display)),

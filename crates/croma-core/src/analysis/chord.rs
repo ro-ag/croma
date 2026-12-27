@@ -146,53 +146,88 @@ impl ChordQuality {
     /// know (`add9`, `13`) falls back to the triad or seventh it colours.
     fn from_symbol(text: &str) -> Option<Self> {
         let text = text.trim().replace(['(', ')', ' '], "");
+        let (kind, text) = split_quality(&text);
+        if !is_extension(text) {
+            return None;
+        }
         let starts = |names: &[&str]| names.iter().any(|name| text.starts_with(name));
         let has = |digit: char| text.contains(digit);
         let seventh = has('7') || has('9') || text.contains("11") || text.contains("13");
         let flat_five = ["b5", "-5", "♭5"].iter().any(|name| text.contains(name));
-        Some(if text.is_empty() {
-            Self::Major
-        } else if starts(&["dim", "o", "°"]) {
-            if seventh {
-                Self::Diminished7
-            } else {
-                Self::Diminished
-            }
-        } else if starts(&["ø", "0", "%"]) {
-            Self::HalfDiminished7
-        } else if starts(&["aug", "+"]) {
-            Self::Augmented
-        } else if starts(&["sus"]) || text.contains("sus") {
-            Self::Suspended4
-        } else if starts(&["maj", "Maj", "M", "ma", "^", "Δ"]) {
-            if seventh || starts(&["^", "Δ"]) {
-                Self::Major7
-            } else {
-                Self::Major
-            }
-        } else if starts(&["m", "-"]) {
-            match (seventh, flat_five) {
+        Some(match kind {
+            Some(Self::Diminished) if seventh => Self::Diminished7,
+            Some(kind @ (Self::Diminished | Self::HalfDiminished7 | Self::Augmented)) => kind,
+            _ if text.contains("sus") => Self::Suspended4,
+            Some(Self::Major) if seventh => Self::Major7,
+            Some(Self::Minor) => match (seventh, flat_five) {
                 (true, true) => Self::HalfDiminished7,
                 (true, false) => Self::Minor7,
                 (false, true) => Self::Diminished,
                 (false, false) => Self::Minor,
+            },
+            Some(kind) => kind,
+            None if starts(&["7", "9", "11", "13"]) => {
+                if flat_five {
+                    Self::Dominant7Flat5
+                } else if text.contains("b9") {
+                    Self::DominantFlat9
+                } else if starts(&["9"]) {
+                    Self::Dominant9
+                } else {
+                    Self::Dominant7
+                }
             }
-        } else if starts(&["7", "9", "11", "13"]) {
-            if flat_five {
-                Self::Dominant7Flat5
-            } else if text.contains("b9") {
-                Self::DominantFlat9
-            } else if starts(&["9"]) {
-                Self::Dominant9
-            } else {
-                Self::Dominant7
-            }
-        } else if starts(&["6", "2", "4", "5", "add", "/"]) {
-            Self::Major
-        } else {
-            return None;
+            None => Self::Major,
         })
     }
+}
+
+/// The word or sign a chord symbol names its quality with, and what follows.
+fn split_quality(text: &str) -> (Option<ChordQuality>, &str) {
+    use ChordQuality as Q;
+    // Longer names before the ones they begin with.
+    const NAMES: [(&[&str], Q); 6] = [
+        (&["diminished", "dim", "o", "°"], Q::Diminished),
+        (&["ø", "0", "%"], Q::HalfDiminished7),
+        (&["augmented", "aug", "+"], Q::Augmented),
+        (&["^", "Δ"], Q::Major7),
+        (&["major", "maj", "ma"], Q::Major),
+        (&["minor", "min", "mi", "-"], Q::Minor),
+    ];
+    for (names, quality) in NAMES {
+        for name in names {
+            let found =
+                (text.get(..name.len())).is_some_and(|start| start.eq_ignore_ascii_case(name));
+            if found && !text.starts_with('O') {
+                return (Some(quality), &text[name.len()..]);
+            }
+        }
+    }
+    // Only here does the case tell major from minor.
+    match text.chars().next() {
+        Some('M') => (Some(Q::Major), &text[1..]),
+        Some('m') => (Some(Q::Minor), &text[1..]),
+        _ => (None, text),
+    }
+}
+
+/// Whether `text` is only what a chord symbol adds to its quality (`7b9`,
+/// `add9`), and not the rest of a word such as "Dolce".
+fn is_extension(mut text: &str) -> bool {
+    const PARTS: [&str; 17] = [
+        "sus", "add", "maj", "Maj", "omit", "no", "alt", "dom", "dim", "aug", "M", "b", "#", "♭",
+        "♯", "/", ",",
+    ];
+    while let Some(first) = text.chars().next() {
+        let part = PARTS.iter().find(|part| text.starts_with(**part));
+        let length = match part {
+            Some(part) => part.len(),
+            None if first.is_ascii_digit() || matches!(first, '+' | '-') => 1,
+            None => return false,
+        };
+        text = &text[length..];
+    }
+    true
 }
 
 /// A chord: its root, what is built on it, and the tone in the bass.

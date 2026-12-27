@@ -1,11 +1,11 @@
 //! The score as sounding notes on one clock, with the bars and beats they
 //! fall in.
 
-use crate::analysis::chord::Tone;
+use crate::analysis::chord::{Chord, Tone};
 use crate::analysis::key::{Key, Mode};
 use crate::model::{
-    AlignedSymbolKind, BarlineKind, EventAttachments, Fraction, KeySignatureModel, Pitch, Score,
-    TimedEventKind, TimelineEventKind, Voice,
+    AlignedSymbolKind, BarlineKind, EventAttachments, Fraction, KeySignatureModel,
+    MusicXmlPartInstrumentModel, Part, Pitch, Score, TimedEventKind, TimelineEventKind, Voice,
 };
 
 /// Clock ticks in a whole note: divisible by every binary length down to a
@@ -28,7 +28,6 @@ pub(crate) struct Sound {
     pub(crate) tone: Tone,
     /// Semitones, middle C at 60.
     pub(crate) height: i32,
-    pub(crate) voice: usize,
     /// How much the note counts for the chord: less for passing notes.
     pub(crate) weight: f64,
 }
@@ -94,7 +93,11 @@ impl Music {
     }
 }
 
-fn is_percussion(voice: &Voice) -> bool {
+fn is_percussion(part: &Part, voice: &Voice) -> bool {
+    let drums = |instrument: &MusicXmlPartInstrumentModel| {
+        (instrument.midi)
+            .is_some_and(|midi| midi.channel == Some(10) || midi.midi_unpitched.is_some())
+    };
     let clef = voice
         .properties
         .clef
@@ -104,6 +107,7 @@ fn is_percussion(voice: &Voice) -> bool {
         || voice
             .midi_instrument
             .is_some_and(|midi| midi.channel == Some(10) || midi.midi_unpitched.is_some())
+        || (!part.instruments.is_empty() && part.instruments.iter().all(drums))
 }
 
 /// Semitones from the written to the sounding pitch.
@@ -136,16 +140,26 @@ pub(crate) fn sounding(pitch: &Pitch, transpose: i32) -> Option<(Tone, i32)> {
 /// The key a signature stands for, and whether it said so by name.
 pub(crate) fn signature_key(model: &KeySignatureModel) -> (Key, bool) {
     let fifths = i32::from(model.fifths);
-    let named = Tone::parse(model.display.trim()).map(|(tonic, rest)| {
-        let word = rest.trim().to_ascii_lowercase();
-        let minor = ["min", "dor", "phr", "aeo", "loc"]
-            .iter()
-            .any(|mode| word.starts_with(mode))
-            || word == "m"
-            || word.starts_with("m ");
+    // ABC also reads `K:am`.
+    let mut display = model.display.trim().to_owned();
+    if let Some(step) = display.get_mut(..1) {
+        step.make_ascii_uppercase();
+    }
+    let named = Tone::parse(&display).and_then(|(tonic, rest)| {
+        let starts = |word: &str, names: &[&str]| names.iter().any(|name| word.starts_with(name));
+        let word = (rest.split_whitespace().next())
+            .map(str::to_ascii_lowercase)
+            .filter(|word| !word.contains(['=', '^', '_']))
+            .unwrap_or_default();
+        let minor = word == "m" || starts(&word, &["min", "dor", "phr", "aeo", "loc"]);
+        let major = starts(&word, &["maj", "ion", "lyd", "mix"]);
+        // A word that goes on from the tonic without a mode is another word.
+        if !(minor || major || word.is_empty() || rest.starts_with(char::is_whitespace)) {
+            return None;
+        }
         let mode = if minor { Mode::Minor } else { Mode::Major };
         // A bare `K:Eb` is also what a converter writes for C minor.
-        (Key { tonic, mode }, !word.is_empty())
+        Some((Key { tonic, mode }, minor || major))
     });
     named.unwrap_or((
         Key {
@@ -168,8 +182,9 @@ fn beats_of(display: &str) -> (i64, i64, bool) {
                 let count = count
                     .trim_matches(['(', ')', ' '])
                     .split('+')
-                    .map(|part| part.trim().parse::<i64>().ok())
-                    .sum::<Option<i64>>()?;
+                    .try_fold(0_i64, |sum, part| {
+                        sum.checked_add(part.trim().parse::<i64>().ok()?)
+                    })?;
                 let unit = unit.trim().parse::<i64>().ok()?;
                 ((1..=256).contains(&count) && (1..=64).contains(&unit)).then_some((count, unit))
             })
@@ -183,7 +198,11 @@ fn beats_of(display: &str) -> (i64, i64, bool) {
 }
 
 fn voices(score: &Score) -> impl Iterator<Item = &Voice> {
-    score.parts.iter().flat_map(|part| &part.voices)
+    voices_of_parts(score).map(|(_, voice)| voice)
+}
+
+fn voices_of_parts(score: &Score) -> impl Iterator<Item = (&Part, &Voice)> {
+    (score.parts.iter()).flat_map(|part| part.voices.iter().map(move |voice| (part, voice)))
 }
 
 /// The bars of the score, from its longest voice.
@@ -205,7 +224,14 @@ pub(crate) fn bars(score: &Score) -> Vec<Bar> {
         }
     }
     let concert = |voice: &&Voice| transposed_fifths(transposition(voice)) == 0;
-    let reference = voices(score).find(concert).or(voices(score).next());
+    let pitched = || {
+        voices_of_parts(score)
+            .filter(|(part, voice)| !is_percussion(part, voice))
+            .map(|(_, voice)| voice)
+    };
+    let reference = (pitched().find(concert))
+        .or_else(|| pitched().next())
+        .or_else(|| voices(score).next());
     let shift = reference.map_or(0, |voice| transposed_fifths(transposition(voice)));
     let key_of = |model: &KeySignatureModel| {
         let (key, named) = signature_key(model);
@@ -257,12 +283,6 @@ pub(crate) fn bars(score: &Score) -> Vec<Bar> {
     out
 }
 
-/// Whether the voice belongs to the analysis: its notes have a pitch and it
-/// is one of `only`, when that says which.
-fn is_heard(voice: &Voice, only: &[String]) -> bool {
-    !is_percussion(voice) && (only.is_empty() || only.contains(&voice.id.value))
-}
-
 /// Whether the sounds are one tune with nothing against it. A line that
 /// mostly leaps is not: it breaks chords.
 fn is_tune(sounds: &[Sound]) -> bool {
@@ -282,16 +302,24 @@ fn is_tune(sounds: &[Sound]) -> bool {
 pub(crate) fn music(score: &Score, only: &[String]) -> Music {
     let bars = bars(score);
     let mut music = Music::default();
-    let mut lane = 0;
-    for voice in voices(score) {
-        notes_of(voice, &bars, is_heard(voice, only), &mut lane, &mut music);
+    for (part, voice) in voices_of_parts(score) {
+        // A voice belongs to the analysis when it is one of `only`, if that says
+        // which, and its notes do when they have a pitch.
+        let asked = only.is_empty() || only.contains(&voice.id.value);
+        let symbols = music.symbols.len();
+        let heard = asked && !is_percussion(part, voice);
+        notes_of(voice, &bars, heard, &mut music);
+        if !asked {
+            music.symbols.truncate(symbols);
+        }
     }
     music.bars = bars;
     music
         .sounds
         .sort_by_key(|sound| (sound.start, sound.height));
     music.alone = is_tune(&music.sounds);
-    music.symbols.sort_by_key(|(at, _)| *at);
+    // Of the texts at one place, a chord symbol counts before "rit.".
+    (music.symbols).sort_by_key(|(at, text)| (*at, Chord::parse(text).is_none()));
     music.symbols.dedup_by_key(|(at, _)| *at);
     let mut breaks = std::collections::BTreeMap::<i64, u32>::new();
     for (at, strength) in std::mem::take(&mut music.breaks) {
@@ -302,7 +330,7 @@ pub(crate) fn music(score: &Score, only: &[String]) -> Music {
     music
 }
 
-fn notes_of(voice: &Voice, bars: &[Bar], heard: bool, lane: &mut usize, music: &mut Music) {
+fn notes_of(voice: &Voice, bars: &[Bar], heard: bool, music: &mut Music) {
     let transpose = transposition(voice);
     let mut line: Vec<Sound> = Vec::new();
     for event in &voice.events {
@@ -310,9 +338,16 @@ fn notes_of(voice: &Voice, bars: &[Bar], heard: bool, lane: &mut usize, music: &
             continue;
         };
         let start = bar.start + ticks(event.onset).min(bar.len);
-        let end = (start + ticks(event.duration)).min(bar.start + bar.len);
-        marks_of(&event.attachments, start, end, transpose, music);
-        let mut add = |pitch: &Pitch| {
+        let end_of = |duration| (start + ticks(duration)).min(bar.start + bar.len);
+        marks_of(
+            &event.attachments,
+            start,
+            end_of(event.duration),
+            transpose,
+            music,
+        );
+        let mut add = |pitch: &Pitch, duration| {
+            let end = end_of(duration);
             if let Some((tone, height)) = sounding(pitch, transpose).filter(|_| heard)
                 && end > start
             {
@@ -321,16 +356,15 @@ fn notes_of(voice: &Voice, bars: &[Bar], heard: bool, lane: &mut usize, music: &
                     end,
                     tone,
                     height,
-                    voice: *lane,
                     weight: 1.0,
                 });
             }
         };
         match &event.kind {
-            TimedEventKind::Note(note) => add(&note.pitch),
+            TimedEventKind::Note(note) => add(&note.pitch, event.duration),
             TimedEventKind::Chord(chord) => {
                 for member in &chord.members {
-                    add(&member.pitch);
+                    add(&member.pitch, member.duration);
                 }
             }
             TimedEventKind::Barline(barline) => match barline.kind {
@@ -346,7 +380,6 @@ fn notes_of(voice: &Voice, bars: &[Bar], heard: bool, lane: &mut usize, music: &
         }
     }
     settle_line(line, bars, music);
-    *lane += 1;
     if !heard {
         return;
     }
@@ -381,7 +414,6 @@ fn notes_of(voice: &Voice, bars: &[Bar], heard: bool, lane: &mut usize, music: &
                     end,
                     tone,
                     height,
-                    voice: *lane,
                     weight: 1.0,
                 });
             }
@@ -389,7 +421,6 @@ fn notes_of(voice: &Voice, bars: &[Bar], heard: bool, lane: &mut usize, music: &
     }
     if !overlays.is_empty() {
         settle_line(overlays, bars, music);
-        *lane += 1;
     }
 }
 

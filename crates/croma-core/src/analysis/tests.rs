@@ -188,3 +188,108 @@ fn bar_ranges_join_neighbours() {
     assert_eq!(bar_ranges([1, 2, 3, 5, 7, 8]), "1-3, 5, 7-8");
     assert_eq!(bar_ranges([]), "");
 }
+
+#[test]
+fn words_over_the_music_are_no_chords() {
+    for word in ["Dolce", "Forte", "Coda", "Amen", "Fine", "D.C.", "rit."] {
+        assert_eq!(Chord::parse(word), None, "{word}");
+    }
+    for (symbol, name) in [
+        ("A Minor", "Am"),
+        ("CMin7", "Cm7"),
+        ("CM7", "Cmaj7"),
+        ("Cmaj7#11", "Cmaj7"),
+        ("Am7b5/Eb", "Am7b5/Eb"),
+        ("C6/9", "C"),
+        ("Gsus4", "Gsus4"),
+        ("G7sus4", "Gsus4"),
+        ("F#o7", "F#dim7"),
+        ("Bb+", "Bbaug"),
+        ("Cadd9", "C"),
+    ] {
+        let chord = Chord::parse(symbol).map(|chord| chord.to_string());
+        assert_eq!(chord.as_deref(), Some(name), "{symbol}");
+    }
+}
+
+#[test]
+fn other_text_leaves_the_chords_heard() {
+    let head = "X:1\nM:4/4\nL:1/4\nK:C\n";
+    for middle in ["\"rit.\"", "\"rit.\"\"G7\"", "\"G7\"\"rit.\""] {
+        let abc = format!("{head}\"C\" [CEG]4 | {middle} [GBdf]4 | [CEGc]4 |]\n");
+        let found = text(&abc);
+        assert!(found.contains(": G7 V7"), "{found}");
+    }
+}
+
+#[test]
+fn chords_in_minor_and_sixths_have_their_names() {
+    let head = "X:1\nM:4/4\nL:1/2\nK:Am\n";
+    let sixth = text(&format!(
+        "{head}[A,,EAc] [D,DAF] | [F,,AB^d] [E,,B,E^G] | [A,,CEA]2 |]\n"
+    ));
+    assert!(sixth.contains("2: F7b5 Fr+6"), "{sixth}");
+    let picardy = text(&format!(
+        "{head}[A,,CEA]2 | [D,DFA]2 | [E,,B,E^G]2 | [A,,^CEA]2 |]\n"
+    ));
+    assert!(picardy.contains("4: A I\n"), "{picardy}");
+}
+
+#[test]
+fn the_lowest_note_of_a_chord_is_its_bass() {
+    let found = text(
+        "X:1\nM:4/4\nL:1/4\nK:C\n[C,E,G,]2 [E,G,]2 | [G,,B,,D,F,]2 [B,,D,F,]2 | [C,E,G,C]4 |]\n",
+    );
+    assert!(found.contains("2: G7 V7"), "{found}");
+    assert!(found.contains("3 PAC C"), "{found}");
+}
+
+#[test]
+fn drums_and_voices_not_asked_for_stay_out() {
+    let drums = text(
+        "X:1\nM:4/4\nL:1/4\nK:C\nV:Piano\n[CEG]4 | [B,DFG]4 | [CEGc]4 |]\nV:Drums\n%%cr in id=\"P2-I1\" name=\"Snare\" channel=10 midi-unpitched=39\n[I:cr ni id=\"P2-I1\"]^F ^F ^F ^F | ^F ^F ^F ^F | ^F ^F ^F ^F |]\n",
+    );
+    assert!(drums.contains("2: G7/B V65"), "{drums}");
+    let options = HarmonyOptions {
+        voices: vec!["2".to_owned()],
+    };
+    let abc = "X:1\nM:4/4\nL:1/4\nK:C\nV:1\nV:2\n[V:1] \"C\" c4 | \"G7\" d4 | \"C\" c4 |]\n[V:2] [FAc]4 | [EGB]4 | [ACE]4 |]\n";
+    let second = analyze_harmony(&score(abc), &options).to_text(1, u32::MAX);
+    assert!(second.contains("1: F "), "{second}");
+}
+
+#[test]
+fn keys_and_meters_are_read_as_written() {
+    assert!(text("X:1\nM:4/4\nL:1/4\nK:B\n\"Bm7\" [BD^FA]4 |]\n").contains("keys: 1 Bm"));
+    let huge = "X:1\nM:(9223372036854775807+1)/4\nL:1/4\nK:C\nC4 |\n";
+    assert!(!text(huge).is_empty());
+    let key = |field: &str| {
+        let score = score(&format!("X:1\nK:{field}\nC|\n"));
+        let (key, named) = music::signature_key(score.metadata.key.as_ref().expect("key"));
+        (key.to_string(), named)
+    };
+    assert_eq!(key("am"), ("Am".to_owned(), true));
+    assert_eq!(key("Am\tclef=bass"), ("Am".to_owned(), true));
+    assert_eq!(key("Eb clef=bass"), ("Eb".to_owned(), false));
+    assert_eq!(key("D dorian"), ("Dm".to_owned(), true));
+}
+
+#[test]
+fn chord_notes_last_as_long_as_each_is_written() {
+    let score = score("X:1\nM:4/4\nL:1/4\nK:C\n[C1E4G4] z3 |\n");
+    let mut lengths: Vec<i64> = (music::music(&score, &[]).sounds.iter())
+        .map(|sound| (sound.end - sound.start) * 4 / music::WHOLE)
+        .collect();
+    lengths.sort_unstable();
+    assert_eq!(lengths, [1, 4, 4]);
+}
+
+#[test]
+fn aligned_symbols_and_implied_chords_are_whole() {
+    let aligned =
+        score("X:1\nM:4/4\nL:1/4\nK:C\nC E G c | B, D F G |\ns: \"C\" * * * | \"G7\" * * * |\n");
+    assert!(outline(&aligned).has_chord_symbols);
+    let tune = score("X:1\nM:4/4\nL:1/4\nK:G\nG A B2 | B c d B | G A B2 |]\n");
+    let chords = analyze_harmony(&tune, &HarmonyOptions::default()).chords;
+    assert_eq!(chords.len(), 1, "{chords:?}");
+}

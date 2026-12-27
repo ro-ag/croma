@@ -21,15 +21,15 @@ pub(crate) fn numeral(chord: Chord, key: Key, next: Option<Chord>) -> String {
     });
     let lowered_sixth =
         chord.root.pitch_class() == (key.tonic.pitch_class() + 8) % 12 && place <= -4;
-    if lowered_sixth && to_dominant && quality.is_dominant_seventh() {
-        return "Ger+6".to_owned();
-    }
     let french = (key.tonic.pitch_class() + 2) % 12;
     if quality == Q::Dominant7Flat5
         && to_dominant
         && (lowered_sixth || chord.root.pitch_class() == french)
     {
         return "Fr+6".to_owned();
+    }
+    if lowered_sixth && to_dominant && quality.is_dominant_seventh() {
+        return "Ger+6".to_owned();
     }
     if place == -5 && matches!(quality, Q::Major | Q::Major7) {
         return format!("N{}", figures(chord));
@@ -53,8 +53,9 @@ pub(crate) fn numeral(chord: Chord, key: Key, next: Option<Chord>) -> String {
         let applied = !diatonic
             || (resolves && quality.is_dominant_seventh())
             || (resolves && quality == Q::Diminished7);
-        // A borrowed chord (iv, bVI) reads as itself unless it resolves.
-        let borrowed = quality == Q::Major && place < -1 && !resolves;
+        // A borrowed chord (bVI, or in minor I and IV) reads as itself unless it
+        // resolves.
+        let borrowed = quality == Q::Major && place <= 0 && !resolves;
         if applied && !borrowed {
             let of = if dominant { "V" } else { "vii" };
             return format!("{of}{}{}/{step}", mark(quality), figures(chord));
