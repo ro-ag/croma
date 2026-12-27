@@ -184,7 +184,7 @@ fn run_fmt(args: FmtArgs) -> Result<ExitCode, CliError> {
         check,
         write,
         auto_fix: use_auto_fix,
-        common,
+        parse,
     } = args;
 
     if check && write {
@@ -195,7 +195,7 @@ fn run_fmt(args: FmtArgs) -> Result<ExitCode, CliError> {
 
     let source = read_source(&file)?;
     let options = FormatOptions {
-        parse: common.parse_options(),
+        parse: parse.parse_options(),
     };
 
     if use_auto_fix {

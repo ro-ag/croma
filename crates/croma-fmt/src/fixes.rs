@@ -9,9 +9,10 @@
 
 use std::borrow::Cow;
 
+use croma_core::syntax::tune::LineKind;
 use croma_core::{MusicItem, MusicTokenKind, ParseOptions, Span, parse_document};
 
-use crate::verify::{PitchSeq, musicxml_of, pitch_seq_of};
+use crate::verify::{musicxml_of, pitch_seq_of};
 use crate::{Change, FixKind, FixResult, FormatOptions, Gate};
 
 /// Diagnostic code the parser emits for a length detached from its note/rest.
@@ -19,7 +20,6 @@ const DETACHED_LENGTH_CODE: &str = "abc.music.malformed_length";
 
 /// Format `source` canonically, then apply each verified curation.
 pub(crate) fn auto_fix(source: &str, options: FormatOptions) -> FixResult {
-    let baseline = pitch_seq_of(source, options.parse);
     let formatted = crate::engine::format(source, options.parse);
 
     let mut candidates = resolve_overlaps(collect_candidates(&formatted, options.parse));
@@ -27,24 +27,12 @@ pub(crate) fn auto_fix(source: &str, options: FormatOptions) -> FixResult {
     // valid as we mutate; resolve_overlaps guarantees they never overlap.
     candidates.sort_by_key(|change| std::cmp::Reverse(change.span.start));
 
-    let mut working = formatted;
+    let mut working = GatedSource::new(formatted, options.parse);
     let mut changes = Vec::new();
     let mut skipped = Vec::new();
 
     for candidate in candidates {
-        let trial = apply(&working, &candidate);
-        let preserved = match candidate.kind.gate() {
-            Gate::Pitch => pitch_preserved(&baseline, &trial, options.parse),
-            // Structure fixes must not change the rendering relative to the
-            // current state (which prior pitch fixes may legitimately have
-            // altered), so compare `working` to `trial`, not to the original.
-            Gate::Structure => structure_preserved(&working, &trial, options.parse),
-            // `%%MIDI` is not rendered, so it is gated on a textual invariant:
-            // only whitespace inside active directive argument regions may move.
-            Gate::DirectiveTokens => directive_tokens_preserved(&working, &trial),
-        };
-        if preserved {
-            working = trial;
+        if working.try_apply(std::slice::from_ref(&candidate)) {
             changes.push(candidate);
         } else {
             skipped.push(candidate);
@@ -56,10 +44,118 @@ pub(crate) fn auto_fix(source: &str, options: FormatOptions) -> FixResult {
     skipped.reverse();
 
     FixResult {
-        output: crate::engine::format(&working, options.parse),
+        output: crate::engine::format(&working.text, options.parse),
         changes,
         skipped,
     }
+}
+
+/// A source being edited from its end towards its start, one gated edit at a time.
+///
+/// croma lowers the first tune of what it is given, so every edit is checked on
+/// the tune it is in: that tune's text behind the file header, which is how it
+/// reads on its own. An edit of the header is checked on every tune.
+struct GatedSource {
+    text: String,
+    header_end: usize,
+    tunes: Vec<std::ops::Range<usize>>,
+    options: ParseOptions,
+}
+
+impl GatedSource {
+    fn new(text: String, options: ParseOptions) -> Self {
+        let report = parse_document(&text, options);
+        let tunes: Vec<_> = (report.value.surface.line_map.tunes.iter())
+            .map(|tune| tune.span.start..tune.span.end)
+            .collect();
+        Self {
+            header_end: tunes.first().map_or(text.len(), |tune| tune.start),
+            text,
+            tunes,
+            options,
+        }
+    }
+
+    /// The tune an edit is in, or `None` when it is in none.
+    fn tune_of(&self, change: &Change) -> Option<usize> {
+        self.tunes
+            .iter()
+            .position(|tune| tune.start <= change.span.start && change.span.end <= tune.end)
+    }
+
+    /// Apply `changes`, all of one kind and one place (a tune, or the header),
+    /// last first, if the result passes the gate of that kind.
+    fn try_apply(&mut self, changes: &[Change]) -> bool {
+        let Some(first) = changes.last() else {
+            return false;
+        };
+        let mut trial = self.text.clone();
+        for change in changes {
+            trial = apply(&trial, change);
+        }
+        let grown = |end: usize| (end + trial.len()).saturating_sub(self.text.len());
+
+        let gate = first.kind.gate();
+        let place = self.tune_of(first);
+        let in_header = first.span.end <= self.header_end;
+        let new_header_end = if in_header {
+            grown(self.header_end)
+        } else {
+            self.header_end
+        };
+        let new_tunes: Vec<_> = (self.tunes.iter())
+            .map(|tune| {
+                let start = if tune.start > first.span.start {
+                    grown(tune.start)
+                } else {
+                    tune.start
+                };
+                let end = if tune.end >= first.span.end {
+                    grown(tune.end)
+                } else {
+                    tune.end
+                };
+                start..end
+            })
+            .collect();
+
+        let preserved = if gate == Gate::DirectiveTokens {
+            // `%%MIDI` is not rendered, so it is gated on a textual invariant:
+            // only whitespace inside active directive argument regions may move.
+            changes
+                .iter()
+                .all(|change| directive_tokens_preserved(&change.before, &change.after))
+        } else {
+            let affected = match place {
+                Some(tune) => tune..tune + 1,
+                None if in_header => 0..self.tunes.len(),
+                None => 0..0,
+            };
+            // Nothing to compare means nothing is proven.
+            !affected.is_empty()
+                && affected.into_iter().all(|tune| {
+                    let before = alone(&self.text, self.header_end, &self.tunes[tune]);
+                    let after = alone(&trial, new_header_end, &new_tunes[tune]);
+                    match gate {
+                        Gate::Pitch => pitch_preserved(&before, &after, self.options),
+                        _ => structure_preserved(&before, &after, self.options),
+                    }
+                })
+        };
+        if preserved {
+            self.text = trial;
+            self.header_end = new_header_end;
+            self.tunes = new_tunes;
+        }
+        preserved
+    }
+}
+
+/// One tune of `text` behind the file header.
+fn alone(text: &str, header_end: usize, tune: &std::ops::Range<usize>) -> String {
+    let header = text.get(..header_end).unwrap_or("");
+    let tune = text.get(tune.clone()).unwrap_or("");
+    format!("{header}{tune}")
 }
 
 /// Drop candidates whose spans overlap, preferring the larger span (e.g. a
@@ -116,16 +212,16 @@ fn collect_candidates(source: &str, options: ParseOptions) -> Vec<Change> {
 // and `auto_fix` collects the same rewrites as gated candidates so
 // `croma fmt --auto-fix --check` reports them.
 
-/// (long name, compact code) for the carriers that have one. Mirrors
+/// (long name, compact code) for every carrier. Mirrors
 /// `croma_core::lower::carrier::COMPACT_CARRIERS`, which croma-core keeps
 /// private (it is an internal detail of a published crate, not API), so the two
-/// tables must be changed together — see `docs/carriers.md`. The other ~15
-/// carriers have no code and keep their long spelling in both directions.
+/// tables must be changed together — see `docs/carriers.md`, which a test checks
+/// this one against.
 ///
 /// `croma-harmony-text` has two codes: `htx` for the textless flag and `ht` for
 /// the text-carrying form. It is listed once, under `ht`; `compact_value`
 /// chooses between them from the fields.
-const COMPACT_CARRIERS: [(&str, &str); 7] = [
+const COMPACT_CARRIERS: [(&str, &str); 22] = [
     ("croma-direction-placement", "dp"),
     ("croma-harmony-text", "ht"),
     ("croma-lyric-extend", "le"),
@@ -133,41 +229,75 @@ const COMPACT_CARRIERS: [(&str, &str); 7] = [
     ("croma-key-restatement", "kr"),
     ("croma-ending-close", "ec"),
     ("croma-musicxml-forward", "mf"),
+    ("croma-musicxml-instrument", "in"),
+    ("croma-note-instrument", "ni"),
+    ("croma-lyric-duplicate", "ld"),
+    ("croma-tempo", "tp"),
+    ("croma-sound-tempo", "st"),
+    ("croma-initial-key", "ik"),
+    ("croma-initial-meter", "im"),
+    ("croma-time-symbol", "ts"),
+    ("croma-musicxml-sequence-backup", "sb"),
+    ("croma-musicxml-tuplet", "tu"),
+    ("croma-after-grace", "ag"),
+    ("croma-clef-cursor", "cc"),
+    ("croma-barline-style", "bs"),
+    ("croma-measure-number", "mn"),
+    ("croma-xvoice-slur", "xs"),
 ];
 
 /// Rewrite every deprecated long-spelling carrier in `source` to its compact
-/// form. Returns `source` untouched when there is nothing to migrate, or when
-/// the rewrite does not clear the runtime gate.
+/// form, and say which were. Returns `source` untouched when there is nothing to
+/// migrate, or when no rewrite clears the runtime gate.
 ///
 /// The gate is this crate's premise: no candidate edit is trusted on the
 /// strength of its detector alone. It is the same bar `auto_fix` applies to a
 /// [`Gate::Structure`] fix — the source must lower, and the migrated source must
 /// render byte-identical MusicXML — so plain `format` and `auto_fix` cannot
 /// disagree about whether a file needs changing. The extra lowering is paid only
-/// by a file that actually holds a migratable carrier: `carrier_migrations`
+/// by a file that actually holds a migratable carrier: `carrier_candidates`
 /// returns empty (before parsing) for everything else.
-pub(crate) fn migrate_carriers(source: &str, options: ParseOptions) -> Cow<'_, str> {
-    let mut changes = carrier_migrations(source, options);
-    if changes.is_empty() {
-        return Cow::Borrowed(source);
+pub(crate) fn migrate_carriers(source: &str, options: ParseOptions) -> (Cow<'_, str>, Vec<Change>) {
+    let mut candidates = carrier_candidates(source, options);
+    if candidates.is_empty() {
+        return (Cow::Borrowed(source), Vec::new());
     }
     // Apply from the end so earlier byte offsets stay valid; the spans come
-    // from distinct inline fields, so they never overlap.
-    changes.sort_by_key(|change| std::cmp::Reverse(change.span.start));
-    let mut out = source.to_string();
-    for change in &changes {
-        out = apply(&out, change);
+    // from distinct fields, so they never overlap.
+    candidates.sort_by_key(|change| std::cmp::Reverse(change.span.start));
+    let mut working = GatedSource::new(source.to_string(), options);
+    let places: Vec<_> = candidates
+        .iter()
+        .map(|change| working.tune_of(change))
+        .collect();
+    let mut changes = Vec::new();
+    let mut start = 0;
+    while start < candidates.len() {
+        let length = (places[start..].iter())
+            .take_while(|place| **place == places[start])
+            .count();
+        // One comparison for all of a tune's carriers, one each only if it fails.
+        let together = &candidates[start..start + length];
+        if places[start].is_some() && working.try_apply(together) {
+            changes.extend_from_slice(together);
+        } else {
+            for change in together {
+                if working.try_apply(std::slice::from_ref(change)) {
+                    changes.push(change.clone());
+                }
+            }
+        }
+        start += length;
     }
-    if !structure_preserved(source, &out, options) {
-        return Cow::Borrowed(source);
+    if changes.is_empty() {
+        return (Cow::Borrowed(source), changes);
     }
-    Cow::Owned(out)
+    changes.reverse();
+    (Cow::Owned(working.text), changes)
 }
 
-/// Every carrier respelling `source` needs, in source order. These are
-/// *candidates*: [`migrate_carriers`] applies them only as a set, and only if
-/// that set clears the structure gate.
-pub(crate) fn carrier_migrations(source: &str, options: ParseOptions) -> Vec<Change> {
+/// Every carrier respelling `source` could have, in source order, ungated.
+fn carrier_candidates(source: &str, options: ParseOptions) -> Vec<Change> {
     // Parsing is the expensive part and the overwhelming majority of ABC files
     // contain no carrier at all; every long spelling contains this substring.
     if !source.contains("croma-") {
@@ -180,7 +310,8 @@ pub(crate) fn carrier_migrations(source: &str, options: ParseOptions) -> Vec<Cha
 }
 
 /// `[I:croma-lyric-extend verse=1]` → `[I:cr le=1]`: propose the compact
-/// spelling for each inline `[I:…]` field holding a coded carrier.
+/// spelling for each inline `[I:…]` field, `I:` line, and `%%` line holding a
+/// carrier.
 ///
 /// The spans come from the parser's own inline-field items rather than from a
 /// text scan, which is what makes this safe around ABC's escapes: a `[I:…]`
@@ -197,28 +328,46 @@ fn carrier_compaction(source: &str, document: &croma_core::AbcDocument, out: &mu
                 if inline.code != 'I' {
                     continue;
                 }
-                let Some(after) = compact_value(&inline.value.value) else {
-                    continue;
-                };
-                let span = inline.value.span;
-                // A span that does not address `source` (never expected — it
-                // came from parsing this very string) must not become an empty
-                // `before`, whose `apply` would delete the file's prefix.
-                let Some(before) = source.get(span.start..span.end) else {
-                    continue;
-                };
-                if before == after {
-                    continue;
-                }
-                out.push(Change {
-                    kind: FixKind::CarrierCompaction,
-                    span,
-                    before: before.to_string(),
-                    after,
-                });
+                propose_compact(source, inline.value.span, out);
             }
         }
     }
+    for line in &document.surface.line_map.lines {
+        let end = (line.trailing_comment).map_or(line.text_span.end, |comment| comment.start);
+        let start = match (line.kind, line.field) {
+            (LineKind::InformationField, Some(field)) if field.code == 'I' => {
+                field.value_span.start
+            }
+            (LineKind::StylesheetDirective, _) => line.text_span.start + "%%".len(),
+            _ => continue,
+        };
+        propose_compact(source, Span { start, end }, out);
+    }
+}
+
+/// Propose the compact spelling of the payload at `span`, if it is a carrier in
+/// its long one.
+fn propose_compact(source: &str, span: Span, out: &mut Vec<Change>) {
+    // A span that does not address `source` (never expected — it came from
+    // parsing this very string) must not become an empty `before`, whose `apply`
+    // would delete the file's prefix.
+    let Some(text) = source.get(span.start..span.end) else {
+        return;
+    };
+    let before = text.trim();
+    let Some(after) = compact_value(before) else {
+        return;
+    };
+    let start = span.start + (text.len() - text.trim_start().len());
+    out.push(Change {
+        kind: FixKind::CarrierCompaction,
+        span: Span {
+            start,
+            end: start + before.len(),
+        },
+        before: before.to_string(),
+        after,
+    });
 }
 
 /// The compact spelling of an `[I:…]` payload, or `None` when the payload is not
@@ -234,7 +383,8 @@ fn compact_value(value: &str) -> Option<String> {
         .iter()
         .copied()
         .find(|(long, _)| matches_long_carrier(value, long))?;
-    let fields = split_fields(value[long.len()..].trim_start());
+    let rest = &value[long.len()..];
+    let fields = split_fields(rest.trim_start());
     match code {
         "dp" => match fields.as_slice() {
             ["placement=above"] => Some("cr dp=a".to_owned()),
@@ -262,7 +412,8 @@ fn compact_value(value: &str) -> Option<String> {
         // Flag carriers: no fields at all, so the code alone says everything.
         "mr" | "kr" | "mf" => fields.is_empty().then(|| format!("cr {code}")),
         "ec" => compact_ending_close(&fields),
-        _ => None,
+        // Every other code only shortens the name.
+        _ => Some(format!("cr {code}{rest}")),
     }
 }
 
@@ -376,8 +527,8 @@ fn field_spacing(source: &str, document: &croma_core::AbcDocument, out: &mut Vec
 /// gated by the textual directive-token invariant rather than by the score.
 fn midi_directive_spacing(source: &str, out: &mut Vec<Change>) {
     let mut offset = 0;
-    for line in source.split_inclusive('\n') {
-        let content = line.strip_suffix('\n').unwrap_or(line);
+    for line in source.split_inclusive(['\n', '\r']) {
+        let content = line.trim_end_matches(['\n', '\r']);
         if let Some((args, comment)) = active_midi(content) {
             let canonical = format!("%%MIDI{}{comment}", collapse_whitespace(args));
             if canonical != content {
@@ -700,10 +851,10 @@ fn apply(source: &str, change: &Change) -> String {
     out
 }
 
-/// True if `trial` lowers to the same pitch sequence as the baseline.
-fn pitch_preserved(baseline: &Option<PitchSeq>, trial: &str, options: ParseOptions) -> bool {
-    match baseline {
-        Some(expected) => pitch_seq_of(trial, options).as_ref() == Some(expected),
+/// True if `trial` lowers to the same pitch sequence as `before`.
+fn pitch_preserved(before: &str, trial: &str, options: ParseOptions) -> bool {
+    match pitch_seq_of(before, options) {
+        Some(expected) => pitch_seq_of(trial, options) == Some(expected),
         None => false,
     }
 }
@@ -731,7 +882,7 @@ fn directive_tokens_preserved(before: &str, trial: &str) -> bool {
 /// signatures imply the only byte differences are collapsible whitespace inside
 /// active `%%MIDI` argument regions.
 fn directive_signature(source: &str) -> Vec<DirectiveLine> {
-    source.lines().map(directive_line).collect()
+    source.split(['\n', '\r']).map(directive_line).collect()
 }
 
 /// A line's signature: an active `%%MIDI` directive carries its whitespace-

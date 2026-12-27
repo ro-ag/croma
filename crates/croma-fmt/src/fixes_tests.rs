@@ -346,8 +346,43 @@ fn sample_payload(code: &str) -> Option<&'static str> {
         "kr" => "kr",
         "ec" => "ec t=s l=r n=\"1\"",
         "mf" => "mf",
+        "in" => "in id=\"P1-I1\" name=\"Drum\"",
+        "ni" => "ni id=\"P1-I1\"",
+        "ld" => "ld verse=1 text=\"a\"",
+        "tp" => "tp role=printed text=\"a\"",
+        "st" => "st bpm=80",
+        "ik" => "ik fifths=2",
+        "im" => "im display=\"2/2\"",
+        "ts" => "ts symbol=cut",
+        "sb" => "sb n=1 d=4",
+        "tu" => "tu id=1 actual=11 normal=8 role=start",
+        "ag" => "ag",
+        "cc" => "cc clef=\"bass\" back-n=1 back-d=8",
+        "bs" => "bs style=dashed",
+        "mn" => "mn n=0",
+        "xs" => "xs pair=1 role=start",
         _ => return None,
     })
+}
+
+/// Every carrier in the catalogue migrates, to the code listed there.
+#[test]
+fn the_registry_matches_the_catalogue() {
+    let docs = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/carriers.md"
+    ))
+    .expect("docs/carriers.md must be readable");
+    let mut listed = 0;
+    for row in docs.lines().filter(|line| line.starts_with("| `croma-")) {
+        let name = row.split('`').nth(1).expect("a name");
+        let (_, code) = (COMPACT_CARRIERS.iter())
+            .find(|(long, _)| *long == name)
+            .unwrap_or_else(|| panic!("`{name}` has no code here"));
+        assert!(row.contains(&format!("(code `{code}`")), "{row}");
+        listed += 1;
+    }
+    assert_eq!(listed, COMPACT_CARRIERS.len());
 }
 
 #[test]
@@ -355,13 +390,21 @@ fn every_compact_code_the_migration_writes_is_known_to_croma_core() {
     for (long, code) in COMPACT_CARRIERS {
         let payload = sample_payload(code)
             .unwrap_or_else(|| panic!("add a sample payload for `cr {code}` ({long})"));
-        let source = format!("X:1\nL:1/4\nK:C\n[I:cr {payload}]C|\n");
+        // The part instrument is the one carrier that is always a `%%` line.
+        let source = match code {
+            "in" => format!("X:1\nL:1/4\n%%cr {payload}\nK:C\nC|\n"),
+            _ => format!("X:1\nL:1/4\nK:C\n[I:cr {payload}]C|\n"),
+        };
         let export = croma_core::export_musicxml(&source).expect("exports");
         let unknown = export.diagnostics.iter().any(|diagnostic| {
             diagnostic.code == "abc.field.inline_ignored"
                 && diagnostic.message.contains(&format!("cr {code}"))
         });
-        assert!(!unknown, "`cr {code}` ({long}) is not a croma-core carrier");
+        let known = code != "in" || export.musicxml.contains("<score-instrument id=\"P1-I1\">");
+        assert!(
+            known && !unknown,
+            "`cr {code}` ({long}) is not a croma-core carrier"
+        );
     }
 }
 

@@ -156,7 +156,7 @@ fn invalid_abc_check_reports_code_span_and_snippet() {
 #[test]
 fn warnings_as_errors_turns_warning_only_input_into_failure() {
     let dir = TestDir::new("warnings-as-errors");
-    let file = dir.write("warning.abc", "X:1\nT:Warn\nH:ignored\nK:C\nC\n");
+    let file = dir.write("warning.abc", "X:1\nT:Warn\nJ:ignored\nK:C\nC\n");
 
     let warning_only = run_croma([os("check"), file.as_os_str()]);
     assert_success(&warning_only);
