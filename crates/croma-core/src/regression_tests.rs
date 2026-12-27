@@ -679,8 +679,11 @@ mod reading_musicxml {
         let (_, abc) = read(&xml);
         assert!(abc.contains("y | [K:G] [M:2/4] y | C,"), "{abc}");
         let (again, _) = xml_and_codes(&abc);
-        assert_eq!(again.matches("<beats>").count(), 2, "{abc}\n{again}");
-        assert_eq!(again.matches("<fifths>").count(), 2, "{abc}\n{again}");
+        let last = measure(&again, 3);
+        assert!(
+            !last.contains("<time>") && !last.contains("<key>"),
+            "{last}"
+        );
     }
 
     #[test]
