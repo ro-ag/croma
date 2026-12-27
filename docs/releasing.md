@@ -72,8 +72,8 @@ branch publishes nothing.
 Runners and cross-compile:
 
 - **macOS arm64**, **linux-x86_64**, and **windows-x86_64** build **natively** on
-  their GitHub-hosted runners (`macos-14`, `ubuntu-22.04`, `windows-latest`).
-- **`macos-x86_64` is cross-compiled** on the arm64 `macos-14` runner. Apple's
+  their GitHub-hosted runners (`macos-15`, `ubuntu-22.04`, `windows-latest`).
+- **`macos-x86_64` is cross-compiled** on the arm64 `macos-15` runner. Apple's
   toolchain targets x86_64 from an arm host with the universal SDK, and croma's
   crates are pure Rust, so no extra linker is needed. This deliberately avoids the
   scarce Intel `macos-13` runner pool, which can queue indefinitely (it stalled a

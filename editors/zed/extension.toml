@@ -7,14 +7,14 @@ description = "ABC music notation support for Zed: tree-sitter highlighting, fol
 repository = "https://github.com/ro-ag/croma"
 
 # The ABC grammar lives in the croma monorepo under `tree-sitter-abc/`, pinned to
-# the latest commit that changed it (#170, on main). Re-pin when the grammar
+# the latest commit that changed it (#291, on main). Re-pin when the grammar
 # changes; the commit must stay reachable from a branch. `path` selects the
 # grammar subdirectory within the repo — this requires a reasonably recent Zed
 # that supports the `path` key in `[grammars.*]` (older Zed expects the grammar
 # at the repo root).
 [grammars.abc]
 repository = "https://github.com/ro-ag/croma"
-commit = "cdb0708914ea9d335c52111edb6bb7aa45dfaf1f"
+commit = "4aa0712dcc606d7aec14da07fd6608eda605efbd"
 path = "tree-sitter-abc"
 
 # Launch the croma-lsp stdio server for ABC buffers. The binary is resolved at
