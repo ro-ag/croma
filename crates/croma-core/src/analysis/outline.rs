@@ -67,16 +67,7 @@ impl fmt::Display for ScoreOutline {
     /// A line for the score, one for each voice, and one each for what
     /// changes and what comes back.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "bars: {}", self.bars)?;
-        if self.pickup {
-            write!(f, " (bar 1 is a pickup)")?;
-        }
-        for (name, value) in [("M", &self.meter), ("K", &self.key), ("Q", &self.tempo)] {
-            if let Some(value) = value {
-                write!(f, " | {name}:{value}")?;
-            }
-        }
-        writeln!(f)?;
+        writeln!(f, "{}", self.head_text())?;
         for voice in &self.voices {
             writeln!(f, "voice {voice}")?;
         }
@@ -85,6 +76,20 @@ impl fmt::Display for ScoreOutline {
 }
 
 impl ScoreOutline {
+    /// The number of bars, and the opening meter, key and tempo.
+    pub fn head_text(&self) -> String {
+        let mut out = format!("bars: {}", self.bars);
+        if self.pickup {
+            out.push_str(" (bar 1 is a pickup)");
+        }
+        for (name, value) in [("M", &self.meter), ("K", &self.key), ("Q", &self.tempo)] {
+            if let Some(value) = value {
+                out.push_str(&format!(" | {name}:{value}"));
+            }
+        }
+        out
+    }
+
     /// What changes and what comes back, a line each; empty for neither.
     pub fn form_text(&self) -> String {
         let mut out = String::new();
