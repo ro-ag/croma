@@ -1,4 +1,6 @@
+use crate::Event;
 use crate::diagnostic::Span;
+use crate::lower::LoweredEvent;
 use crate::lower::{LoweringState, PendingTie, key_fifths, lowered_timed_note};
 use crate::model::{Accidental, FLAT_ORDER, LoweredEventAtomKind, SHARP_ORDER};
 use crate::parse::field::{AccidentalSign, KeySignature};
@@ -217,10 +219,19 @@ impl LoweringState {
         // Every `&` layer starts the next measure afresh. A tie parked for a layer
         // this measure did not have has nothing left to reach.
         let reached = self.layer;
+        // A bar line at the start of a measure (`|:` on a new line) ends none, so
+        // the layers of the measure before still reach the next one.
+        let ends_measure = reached > 0
+            || (self.lowered.iter().rev())
+                .take_while(|event| !matches!(event, LoweredEvent::Untimed(Event::Barline { .. })))
+                .any(|event| matches!(event, LoweredEvent::Timed(_) | LoweredEvent::Overlay(_)));
         if !self.parked_layers.is_empty() {
             self.switch_layer(0);
         }
         self.accidental_state = self.barline_tie_carries(&self.pending_ties);
+        if !ends_measure {
+            return;
+        }
         for layer in 1..self.parked_layers.len() {
             let ties = std::mem::take(&mut self.parked_layers[layer].pending_ties);
             if layer > reached {
@@ -234,7 +245,8 @@ impl LoweringState {
     }
 
     fn barline_tie_carries(&self, ties: &[PendingTie]) -> Vec<MeasureAccidental> {
-        ties.iter()
+        let carries = ties
+            .iter()
             .filter_map(|tie| {
                 lowered_timed_note(self.lowered.get(tie.event_index)).and_then(|timed| {
                     if let LoweredEventAtomKind::Note {
@@ -259,7 +271,11 @@ impl LoweringState {
                     }
                 })
             })
-            .collect()
+            .collect();
+        // One entry a pitch: a second one would hide accidentals written later.
+        let mut ledger = Vec::new();
+        add_missing_accidentals(&mut ledger, carries);
+        ledger
     }
 
     /// Preserve the effective pitch of a note that is about to start a pending

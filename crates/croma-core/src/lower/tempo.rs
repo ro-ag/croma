@@ -51,9 +51,11 @@ pub(crate) fn parse_tempo_model(
 /// stands; a change inside the tune needs a model of its own.
 pub(crate) fn tempo_text_model(raw: &str, span: Span) -> Option<TempoModel> {
     let (text, remainder) = extract_quoted_text(raw);
+    let quoted_first = raw.trim_start().starts_with('"');
     let remainder = crate::text::decode_text_string(remainder.trim());
     let text = match text {
         Some(text) if remainder.is_empty() => text,
+        Some(text) if quoted_first => format!("{text} {remainder}"),
         Some(text) => format!("{remainder} {text}"),
         None => remainder,
     };

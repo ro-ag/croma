@@ -210,6 +210,9 @@ struct MultiVoiceLowering {
     /// Long-form carrier names already warned about in this document — the
     /// warning is per KIND, not per occurrence (an old export carries hundreds).
     deprecated_carriers_seen: std::collections::BTreeSet<&'static str>,
+    /// Whether the only voice is still the one a tune has until it names its
+    /// own, with nothing written in it. The first voice named takes its place.
+    unused_default_voice: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,6 +255,7 @@ impl MultiVoiceLowering {
             xvoice_slur_pair_ids: Vec::new(),
             next_xvoice_slur_pair_id: XVOICE_SLUR_PAIR_ID_BASE,
             deprecated_carriers_seen: std::collections::BTreeSet::new(),
+            unused_default_voice: false,
         };
 
         for voice in &field_state.voices {
@@ -272,7 +276,19 @@ impl MultiVoiceLowering {
         // header key is seeded directly rather than via `apply_key_change`, so
         // merge its modifiers into the initial (current) voice here. In a
         // single-voice tune that is the whole tune; abc2xml does the same.
+        if let Some(meter) = &field_state.meter
+            && meter_is_invalid_for_lowering(&meter.value)
+            // One with a zero in it has been reported by the field parser.
+            && !crate::parse::field::meter_has_zero(&meter.value)
+        {
+            (lowering.diagnostics).push(invalid_meter_change_warning(meter.span));
+        }
         if let Some(key) = field_state.key.as_ref() {
+            if key_is_invalid_for_lowering(&key.value) && key.value.accidentals.is_empty() {
+                lowering
+                    .diagnostics
+                    .push(invalid_key_change_warning(key.span));
+            }
             if key.value.compact_accidentals_ignored {
                 lowering
                     .diagnostics
@@ -290,6 +306,8 @@ impl MultiVoiceLowering {
                 merge_voice_properties(&mut state.properties, key_props);
             }
         }
+        lowering.unused_default_voice =
+            field_state.voices.is_empty() && field_state.voice.is_none();
         lowering
     }
 
@@ -452,7 +470,10 @@ impl MultiVoiceLowering {
                 prev.tonic.is_some()
                     || matches!(
                         prev.mode,
-                        KeyMode::None | KeyMode::HighlandPipes | KeyMode::HighlandPipesMarked
+                        KeyMode::None
+                            | KeyMode::Explicit
+                            | KeyMode::HighlandPipes
+                            | KeyMode::HighlandPipesMarked
                     )
             })
         {
@@ -1067,13 +1088,21 @@ impl MultiVoiceLowering {
             let incoming = voice_properties_model(&voice.value);
             merge_voice_properties(&mut self.voices[index].properties, incoming);
             self.voices[index].source_span = voice.span;
+            self.unused_default_voice = false;
             return index;
         }
         let id = VoiceId {
             value: voice.value.id.value.clone(),
             span: voice.value.id.span,
         };
-        let properties = voice_properties_model(&voice.value);
+        let mut properties = voice_properties_model(&voice.value);
+        if std::mem::take(&mut self.unused_default_voice)
+            && let Some(unused) = self.voices.pop()
+        {
+            // The clef and octave of the header `K:` are those of the first voice.
+            let named = std::mem::replace(&mut properties, unused.properties);
+            merge_voice_properties(&mut properties, named);
+        }
         let state = LoweringState::new(
             id,
             properties,
@@ -1105,6 +1134,7 @@ impl MultiVoiceLowering {
     }
 
     fn current_state(&mut self) -> &mut LoweringState {
+        self.unused_default_voice = false;
         let index = self
             .voices
             .iter()
@@ -1659,6 +1689,7 @@ fn effective_key_display<'a>(voice: &'a LoweringState, header: Option<&'a str>) 
             LoweredEvent::KeyChange(key) => Some(key.display.as_str()),
             _ => None,
         })
+        .or(voice.initial_key.as_ref().map(|key| key.display.as_str()))
         .or(header)
 }
 
@@ -1675,6 +1706,7 @@ fn effective_meter_display<'a>(
             LoweredEvent::MeterChange(meter) => Some(meter.display.as_str()),
             _ => None,
         })
+        .or((voice.initial_meter.as_ref()).map(|meter| meter.display.as_str()))
         .or(header)
 }
 
@@ -1974,23 +2006,7 @@ fn project_voice_midi(
     let mut musicxml_instruments_by_voice: BTreeMap<&str, Vec<MusicXmlPartInstrumentModel>> =
         BTreeMap::new();
     for directive in &tune_music.preserved_directives {
-        let fields = if directive
-            .name
-            .value
-            .eq_ignore_ascii_case(carrier::PART_INSTRUMENT_LONG)
-        {
-            Some(directive.value.value.clone())
-        } else {
-            carrier::expand_compact_carrier(&format!(
-                "{} {}",
-                directive.name.value, directive.value.value
-            ))
-            .and_then(|long| {
-                long.strip_prefix(carrier::PART_INSTRUMENT_LONG)
-                    .map(str::to_owned)
-            })
-        };
-        if let Some(fields) = fields
+        if let Some(fields) = carrier::line_carrier_fields(directive, carrier::PART_INSTRUMENT_LONG)
             && let Some(instrument) =
                 parse_musicxml_part_instrument_directive(&fields, directive.span)
         {

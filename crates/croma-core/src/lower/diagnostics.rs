@@ -22,12 +22,18 @@ pub(crate) fn deprecated_carrier_spelling_warning(
     long: &str,
     compact: &str,
 ) -> Diagnostic {
+    // The one carrier that is always a line of its own.
+    let short = if compact == "in" {
+        "%%cr in …".to_owned()
+    } else {
+        format!("[I:cr {compact} …]")
+    };
     Diagnostic::new(
         Severity::Warning,
         "abc.lower.deprecated_carrier_spelling",
         format!(
-            "Carrier `{long}` uses the deprecated long spelling; write `[I:cr {compact} …]` \
-             instead. The long spelling is read until croma 2.0."
+            "Carrier `{long}` uses the deprecated long spelling; write `{short}` instead. \
+             The long spelling is read until croma 2.0."
         ),
         span,
     )

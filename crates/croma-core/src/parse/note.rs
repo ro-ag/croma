@@ -5,7 +5,7 @@ use crate::lower::invalid_tuplet_warning;
 use crate::model::{Accidental, Fraction, RestVisibility};
 use crate::parse::music::{
     MusicLineParser, empty_chord_warning, invalid_length_warning, is_note_letter,
-    redundant_chord_tie_warning,
+    redundant_chord_tie_warning, trailing_chord_attachment_warning,
 };
 use crate::syntax::{
     AccidentalSyntax, BrokenRhythmDirection, BrokenRhythmSyntax, ChordMemberSyntax, ChordSyntax,
@@ -13,6 +13,10 @@ use crate::syntax::{
     MultiMeasureRestSyntax, MusicItem, MusicTokenKind, NoteSyntax, OctaveMark, OctaveMarkSyntax,
     PitchSyntax, RestSyntax, SlurDirection, SlurSyntax, SpannedNumber, TieSyntax, TupletSyntax,
 };
+
+/// How deep grace groups and chords may stand in each other. Music needs a chord
+/// in a grace group at most; without a limit a hostile file overflows the stack.
+const MAX_NESTING: u32 = 4;
 
 impl<'line> MusicLineParser<'line> {
     pub(super) fn parse_note(&mut self, accidental: Option<AccidentalSyntax>) {
@@ -267,7 +271,7 @@ impl<'line> MusicLineParser<'line> {
                     }
                 }
                 '"' => self.parse_quoted_text(),
-                '{' => self.parse_grace_group(),
+                '{' if self.nesting < MAX_NESTING => self.parse_grace_group(),
                 '!' | '+' => self.parse_decoration(ch),
                 '.' => self.parse_shorthand_decoration(),
                 '~' | 'H' | 'L' | 'M' | 'O' | 'P' | 'S' | 'T' | 'u' | 'v' => {
@@ -330,6 +334,15 @@ impl<'line> MusicLineParser<'line> {
             return;
         }
 
+        // What stands after the last member has no note to bind to, and none outside
+        // the brackets may take it.
+        let trailing = self.take_pending_attachments();
+        if let Some(from) = trailing.span_start() {
+            let to = close_span.map_or(from, |close| close.start);
+            self.diagnostics
+                .push(trailing_chord_attachment_warning(Span::new(from, to)));
+        }
+
         let length = self.parse_length_suffix();
         let end = length
             .as_ref()
@@ -383,6 +396,7 @@ impl<'line> MusicLineParser<'line> {
         // `c`), so stash them while the inner elements parse — otherwise the
         // first grace note inside the braces would steal them.
         let stashed = std::mem::take(&mut self.pending_attachments);
+        self.nesting += 1;
         let start = self.index;
         self.bump_char();
         let slash_span = if self.peek_char() == Some('/') {
@@ -499,6 +513,7 @@ impl<'line> MusicLineParser<'line> {
         // Restore the caller's pending bundle, then re-append any leftover
         // inner pendings (e.g. trailing quoted text right before `}`) so they
         // bind to the next main note in source order.
+        self.nesting -= 1;
         let inner_leftovers = std::mem::take(&mut self.pending_attachments);
         self.pending_attachments = stashed;
         self.pending_attachments.extend(inner_leftovers);

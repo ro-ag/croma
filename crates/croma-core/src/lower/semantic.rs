@@ -187,14 +187,20 @@ fn chord_event_from_timeline(events: &[VoiceTimedEvent], measure_id: MeasureId) 
     }
     let members = events
         .iter()
-        .map(|event| {
+        .enumerate()
+        .map(|(index, event)| {
             span = extend_span(span, event.span);
+            let mut attachments = event.attachments.clone();
+            if index > 0 {
+                // They follow the chord, which has them now.
+                attachments.after_grace_groups.clear();
+            }
             ChordMemberEvent {
                 pitch: pitch_from_timeline(event),
                 duration: event.duration,
                 written_accidental: written_accidental_from_timeline(event),
                 source_span: event.span,
-                attachments: event.attachments.clone(),
+                attachments,
             }
         })
         .collect();

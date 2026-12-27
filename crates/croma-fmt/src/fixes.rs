@@ -356,7 +356,7 @@ fn carrier_compaction(source: &str, document: &croma_core::AbcDocument, out: &mu
             (LineKind::InformationField, Some(field)) if field.code == 'I' => {
                 field.value_span.start
             }
-            (LineKind::StylesheetDirective, _) => line.text_span.start + "%%".len(),
+            (LineKind::StylesheetDirective, _) => line.content_span.start + "%%".len(),
             _ => continue,
         };
         propose_compact(source, Span { start, end }, out);

@@ -4,6 +4,7 @@
 
 use crate::diagnostic::{Diagnostic, RecoveryNote, Severity, Span, SpecReference};
 pub(super) use crate::escape::is_escaped;
+use crate::lower::carrier::{PART_INSTRUMENT_LONG, TIME_SYMBOL_LONG};
 use crate::lower::{abc_field_reference, music_code_span};
 use crate::model::RestVisibility;
 use crate::parse::ParseReport;
@@ -59,6 +60,7 @@ pub(crate) fn parse_music_document(
         })
         .collect::<Vec<_>>();
 
+    let mut long_carriers_seen = std::collections::BTreeSet::new();
     for line in &surface.line_map.lines {
         let LineContext::TuneBody { tune_index } = line.context else {
             if matches!(line.context, LineContext::TuneHeader { .. })
@@ -102,10 +104,11 @@ pub(crate) fn parse_music_document(
                     parse_preserved_stylesheet_directive(source, line)
                     && let Some(tune) = tunes.iter_mut().find(|tune| tune.tune_index == tune_index)
                 {
-                    push_unsupported_directive_warning(
+                    push_directive_warning(
                         &mut diagnostics,
                         diagnostic_options,
                         &directive,
+                        &mut long_carriers_seen,
                     );
                     tune.preserved_directives.push(directive);
                 }
@@ -172,11 +175,26 @@ pub(crate) fn parse_music_document(
                 tune.score_directives.push(directive);
             } else if let Some((_, directive)) = parse_preserved_stylesheet_directive(source, line)
             {
-                push_unsupported_directive_warning(
+                push_directive_warning(
                     &mut diagnostics,
                     diagnostic_options,
                     &directive,
+                    &mut long_carriers_seen,
                 );
+                if let Some(fields) =
+                    crate::lower::carrier::line_carrier_fields(&directive, TIME_SYMBOL_LONG)
+                {
+                    let value =
+                        Spanned::new(format!("{TIME_SYMBOL_LONG} {fields}"), directive.span);
+                    tune.body_fields.push(MusicFieldLine {
+                        line_index: line.index,
+                        code: 'I',
+                        line_span: line.content_span,
+                        marker_span: directive.marker_span,
+                        value: value.clone(),
+                        kind: MusicFieldLineKind::Unknown(value),
+                    });
+                }
                 tune.preserved_directives.push(directive);
             }
             continue;
@@ -631,6 +649,8 @@ pub(crate) struct MusicLineParser<'line> {
     pub(super) index: usize,
     pub(super) dialect: DialectState,
     pub(super) pending_attachments: AttachmentBundle,
+    /// Open grace groups around the current position.
+    pub(super) nesting: u32,
     pub(super) tokens: Vec<MusicToken>,
     pub(super) items: Vec<MusicItem>,
     pub(super) diagnostics: Vec<Diagnostic>,
@@ -644,6 +664,7 @@ impl<'line> MusicLineParser<'line> {
             index: 0,
             dialect,
             pending_attachments: AttachmentBundle::default(),
+            nesting: 0,
             tokens: Vec::new(),
             items: Vec::new(),
             diagnostics: Vec::new(),
@@ -1211,6 +1232,19 @@ pub(super) fn empty_chord_warning(span: Span) -> Diagnostic {
     ))
 }
 
+pub(super) fn trailing_chord_attachment_warning(span: Span) -> Diagnostic {
+    Diagnostic::new(
+        Severity::Warning,
+        "abc.music.trailing_chord_attachment",
+        "Text, a decoration or a grace group after the last note of a chord was ignored",
+        span,
+    )
+    .with_spec_reference(abc_music_reference())
+    .with_recovery_note(RecoveryNote::new(
+        "Inside a chord these belong to the note that follows them.",
+    ))
+}
+
 pub(super) fn invalid_length_warning(span: Span, message: &'static str) -> Diagnostic {
     Diagnostic::new(
         Severity::Warning,
@@ -1237,11 +1271,30 @@ fn unsupported_directive_warning(span: Span) -> Diagnostic {
     ))
 }
 
-fn push_unsupported_directive_warning(
+/// Warns of a directive croma does not read, or reads in a deprecated spelling
+/// (once for each kind of carrier).
+fn push_directive_warning(
     diagnostics: &mut Vec<Diagnostic>,
     options: crate::DiagnosticOptions,
     directive: &crate::syntax::PreservedDirectiveSyntax,
+    long_carriers_seen: &mut std::collections::BTreeSet<&'static str>,
 ) {
+    for (long, code) in [(PART_INSTRUMENT_LONG, "in"), (TIME_SYMBOL_LONG, "ts")] {
+        if crate::lower::carrier::line_carrier_fields(directive, long).is_none() {
+            continue;
+        }
+        if directive.name.value.eq_ignore_ascii_case(long)
+            && long_carriers_seen.insert(long)
+            && options.should_emit_croma_carrier_warning(long)
+        {
+            diagnostics.push(crate::lower::deprecated_carrier_spelling_warning(
+                directive.name.span,
+                long,
+                code,
+            ));
+        }
+        return;
+    }
     let name = crate::lower::carrier::unknown_directive_name(&format!(
         "{} {}",
         directive.name.value, directive.value.value

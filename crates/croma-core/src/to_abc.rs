@@ -489,7 +489,7 @@ fn detect_cross_voice_slurs(score: &Score) -> XvoiceSlurMap {
     {
         let mut open: Vec<Dangler> = Vec::new();
         for (event, timed) in voice_model.events.iter().enumerate() {
-            for (slur_index, slur) in timed.attachments.slurs.iter().enumerate() {
+            for (slur_index, slur) in event_slurs(timed).iter().enumerate() {
                 let dangler = Dangler {
                     voice,
                     event,
@@ -560,6 +560,25 @@ fn detect_cross_voice_slurs(score: &Score) -> XvoiceSlurMap {
         }
     }
     map
+}
+
+/// The slurs of an event. Those of a chord can be recorded on the event, on its
+/// members, or (redundantly) on both; each is here once.
+fn event_slurs(event: &crate::model::TimedEvent) -> Vec<crate::model::SlurAttachment> {
+    let mut slurs = event.attachments.slurs.clone();
+    if let TimedEventKind::Chord(chord) = &event.kind {
+        for slur in chord
+            .members
+            .iter()
+            .flat_map(|member| &member.attachments.slurs)
+        {
+            if !(slurs.iter()).any(|other| other.pair_id == slur.pair_id && other.role == slur.role)
+            {
+                slurs.push(*slur);
+            }
+        }
+    }
+    slurs
 }
 
 /// The inline carrier(s) for an event's cross-voice slur ends, emitted in place
@@ -673,7 +692,10 @@ fn measure_number_instruction(display_number: &str) -> String {
             " n-hex={}",
             crate::hex::encode_hex_utf8(display_number)
         ));
-    } else if display_number.chars().any(char::is_whitespace) {
+    } else if display_number.starts_with('"')
+        || display_number.is_empty()
+        || display_number.chars().any(char::is_whitespace)
+    {
         out.push_str(&format!(" n=\"{}\"", abc_carrier_quoted(display_number)));
     } else {
         out.push_str(&format!(" n={display_number}"));
@@ -775,7 +797,13 @@ fn write_body(score: &Score, unit: Rational) -> String {
             {
                 body.push_str(&format!("[I:{instruction}] "));
             }
-            body.push_str(&write_voice(voice, unit, voice_global_index, &xvoice));
+            let music = write_voice(voice, unit, voice_global_index, &xvoice);
+            // A section label that needs a line of its own is one only at its start.
+            if music.starts_with("P:") && body.ends_with(' ') {
+                body.pop();
+                body.push('\n');
+            }
+            body.push_str(&music);
             voice_global_index += 1;
         }
     }
@@ -946,31 +974,13 @@ fn abc_carrier_quoted(text: &str) -> String {
         .replace('"', "\\\"")
 }
 
-/// Quote a voice name for its `V:` line. A name is an ABC 2.1 §8.2 text string
-/// inside a quoted value, so a character special to either level is escaped for
-/// it; a bare `%` would start a comment and cut the rest of the line off.
+/// Quote a voice name for its `V:` line. A name is an ABC 2.1 §8.2 text string.
 fn voice_name_quoted(text: &str) -> String {
     let line = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>();
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\\' => out.push_str("\\\\\\\\"),
-            '"' => out.push_str("\\\""),
-            '%' => out.push_str("\\%"),
-            '&' if chars
-                .peek()
-                .is_some_and(|next| next.is_ascii_alphabetic() || *next == '#') =>
-            {
-                out.push_str("\\&");
-            }
-            _ => out.push(ch),
-        }
-    }
-    out
+    crate::text::encode_text_string(&line, true)
 }
 
 /// A pitch moved back to its written octave for emission. Saturating, like
@@ -1104,12 +1114,32 @@ fn write_voice(
             .get(&(voice_global_index, idx))
             .map_or(&[], Vec::as_slice);
         out.push_str(&xvoice_slur_prefix(xvoice_emits));
-        let stripped_attachments;
-        let attachments: &EventAttachments = if xvoice_emits.is_empty() {
+        let own_attachments;
+        let attachments: &EventAttachments = if let TimedEventKind::Chord(chord) = &event.kind {
+            // What stands before or after the chord as a whole. Ties are not merged:
+            // a tie binds a specific member (`[dg-]` ties only g), so each is
+            // emitted inline after its member.
+            let mut merged = event.attachments.clone();
+            merged.ties.clear();
+            merged.slurs = event_slurs(event);
+            // A carrier cannot stand inside the brackets, so a decoration that needs
+            // one (for its placement) goes before them.
+            for member in chord.members.iter().skip(1) {
+                for decoration in &member.attachments.decorations {
+                    if decoration.placement.is_some()
+                        && !(merged.decorations.iter()).any(|other| other.name == decoration.name)
+                    {
+                        merged.decorations.push(decoration.clone());
+                    }
+                }
+            }
+            own_attachments = strip_xvoice_slurs(&merged, xvoice_emits);
+            &own_attachments
+        } else if xvoice_emits.is_empty() {
             &event.attachments
         } else {
-            stripped_attachments = strip_xvoice_slurs(&event.attachments, xvoice_emits);
-            &stripped_attachments
+            own_attachments = strip_xvoice_slurs(&event.attachments, xvoice_emits);
+            &own_attachments
         };
         match &event.kind {
             TimedEventKind::Note(note) => {
@@ -1134,27 +1164,7 @@ fn write_voice(
                 out.push(' ');
             }
             TimedEventKind::Chord(chord) => {
-                // Slurs can be recorded on the chord event, on individual
-                // members, or (redundantly) on both. Merge them, deduping by
-                // (pair_id, role), so `(`/`)` are emitted exactly once per
-                // distinct slur. Ties are NOT merged: a tie binds a specific
-                // member (`[dg-]` ties only g), so each is emitted inline after
-                // its member. A whole-chord tie (`[CE]2-`) also records ties on
-                // every member, so inline emission reproduces its sound exactly.
-                let mut merged = attachments.clone();
-                merged.ties.clear();
-                for member in &chord.members {
-                    for slur in &member.attachments.slurs {
-                        if !merged
-                            .slurs
-                            .iter()
-                            .any(|x| x.pair_id == slur.pair_id && x.role == slur.role)
-                        {
-                            merged.slurs.push(*slur);
-                        }
-                    }
-                }
-                out.push_str(&event_prefix(&merged, shift));
+                out.push_str(&event_prefix(attachments, shift));
                 // Per-member lengths; factor out a shared length to the outer
                 // `[...]L` form when every member matches (e.g. `[CEG]2`), else
                 // emit each member's own length (e.g. `[d3f]`).
@@ -1170,7 +1180,8 @@ fn write_voice(
                     let written = shifted(&member.pitch, shift);
                     out.push_str(&chord_member_prefix(
                         &member.attachments,
-                        (member_index == 0).then_some(&merged),
+                        attachments,
+                        member_index == 0,
                     ));
                     out.push_str(note_accidental(
                         member.written_accidental.as_ref().map(|m| m.kind),
@@ -1185,7 +1196,7 @@ fn write_voice(
                 if let Some(len) = lengths.first().filter(|_| uniform) {
                     out.push_str(len);
                 }
-                out.push_str(&event_suffix(&merged, shift));
+                out.push_str(&event_suffix(attachments, shift));
                 out.push(' ');
             }
             TimedEventKind::Barline(b) => {
@@ -1523,7 +1534,7 @@ fn event_prefix(attachments: &crate::EventAttachments, shift: i8) -> String {
     // as `s:` lines instead (see `symbol_lines`).
     for symbol in &attachments.symbols {
         if symbol.kind == crate::model::AlignedSymbolKind::ChordSymbol {
-            out.push_str(&quoted_str(&symbol.text));
+            out.push_str(&chord_symbol_string(&symbol.text));
         }
     }
     for annotation in &attachments.annotations {
@@ -1539,13 +1550,6 @@ fn event_prefix(attachments: &crate::EventAttachments, shift: i8) -> String {
         out.push_str(&decoration_str(&deco.name));
     }
     out
-}
-
-/// A quoted ABC string. The parser stores quoted text in source-escaped form
-/// (an interior quote is kept as `\"`), so the text re-emits verbatim —
-/// escaping again would corrupt it.
-fn quoted_str(text: &str) -> String {
-    format!("\"{text}\"")
 }
 
 /// A chord symbol, encoded like an annotation. Text that starts with a placement
@@ -1771,26 +1775,19 @@ fn decoration_str(name: &str) -> String {
 
 /// Decorations that belong to a specific chord member emit inside `[...]`.
 /// The first member often duplicates the event-level attachment used by whole
-/// chord decorations, so skip names already emitted by the chord prefix.
+/// chord decorations, so skip names already emitted by the chord prefix, which
+/// also has every decoration with a placement.
 fn chord_member_prefix(
     attachments: &crate::EventAttachments,
-    event_attachments: Option<&crate::EventAttachments>,
+    chord: &crate::EventAttachments,
+    first: bool,
 ) -> String {
     let mut out = String::new();
     for decoration in &attachments.decorations {
-        if event_attachments.is_some_and(|event_attachments| {
-            event_attachments
-                .decorations
-                .iter()
-                .any(|event_decoration| event_decoration.name == decoration.name)
-        }) {
+        if (first || decoration.placement.is_some())
+            && (chord.decorations.iter()).any(|other| other.name == decoration.name)
+        {
             continue;
-        }
-        if let Some(placement) = decoration.placement {
-            out.push_str(&format!(
-                "[I:{}]",
-                direction_placement_instruction(placement)
-            ));
         }
         out.push_str(&decoration_str(&decoration.name));
     }
@@ -1911,6 +1908,22 @@ fn overlay_str(segment: &crate::model::OverlaySegment, unit: Rational, shift: i8
                 let mut lead = event.attachments.clone();
                 if chord {
                     lead.ties.clear();
+                    for member in &group[1..] {
+                        for slur in &member.attachments.slurs {
+                            if !(lead.slurs.iter())
+                                .any(|x| x.pair_id == slur.pair_id && x.role == slur.role)
+                            {
+                                lead.slurs.push(*slur);
+                            }
+                        }
+                        (lead.after_grace_groups)
+                            .extend(member.attachments.after_grace_groups.iter().cloned());
+                        for decoration in &member.attachments.decorations {
+                            if decoration.placement.is_some() {
+                                lead.decorations.push(decoration.clone());
+                            }
+                        }
+                    }
                 }
                 out.push_str(&event_prefix(&lead, shift));
                 let lengths: Vec<String> = group
@@ -1921,7 +1934,7 @@ fn overlay_str(segment: &crate::model::OverlaySegment, unit: Rational, shift: i8
                 if chord {
                     out.push('[');
                 }
-                for (e, len) in group.iter().zip(&lengths) {
+                for (member, (e, len)) in group.iter().zip(&lengths).enumerate() {
                     let TimelineEventKind::Note {
                         step,
                         octave,
@@ -1931,6 +1944,9 @@ fn overlay_str(segment: &crate::model::OverlaySegment, unit: Rational, shift: i8
                     else {
                         continue;
                     };
+                    if member > 0 {
+                        out.push_str(&chord_member_prefix(&e.attachments, &lead, false));
+                    }
                     out.push_str(note_accidental(*accidental));
                     out.push_str(&pitch_letter_str(*step, octave.saturating_sub(shift)));
                     if !chord || !uniform {
@@ -2028,7 +2044,7 @@ fn overlay_tuplet_layout(
             .filter(|e| {
                 matches!(
                     e.kind,
-                    TimelineEventKind::Note { .. } | TimelineEventKind::Rest { .. }
+                    TimelineEventKind::Note { chord: false, .. } | TimelineEventKind::Rest { .. }
                 )
             })
             .count();
@@ -2148,7 +2164,10 @@ fn grace_str(group: &crate::model::GraceGroupAttachment, shift: i8) -> String {
                 out.push_str(&pitch_str(&shifted(&note.pitch, shift)));
                 out.push_str(&length_ratio_str(note.length_multiplier));
             }
-            GraceEventKind::Rest(_) => out.push('z'),
+            GraceEventKind::Rest(rest) => out.push(match rest.visibility {
+                RestVisibility::Visible => 'z',
+                RestVisibility::Invisible => 'x',
+            }),
             GraceEventKind::Chord(members) => {
                 out.push('[');
                 for note in members {

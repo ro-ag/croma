@@ -361,12 +361,22 @@ fn align_symbols_for_voice(
     let mut block_available_end = 0usize;
     let mut previous_line = None;
     let mut layer = 1u32;
+    // A running count, as in `lyric_line_contexts`.
+    let mut refs_before = 0usize;
+    let mut counted_to_line = 0usize;
 
     for line in symbol_lines {
-        let available_end = refs
-            .iter()
-            .take_while(|reference| reference.line_index < line.line_index)
-            .count();
+        if line.line_index < counted_to_line {
+            refs_before = 0;
+        }
+        while refs
+            .get(refs_before)
+            .is_some_and(|reference| reference.line_index < line.line_index)
+        {
+            refs_before += 1;
+        }
+        counted_to_line = line.line_index;
+        let available_end = refs_before;
         let adjacent = follows_same_music(music_lines, previous_line, line.line_index);
         let (start, end, line_layer) = if adjacent {
             layer = layer.saturating_add(1);
@@ -420,9 +430,12 @@ fn align_symbol_line(
                         reference,
                         AlignedSymbol {
                             layer,
-                            // Only an annotation is a §8.2 text string; chord
-                            // symbols and decorations keep their spelling.
-                            text: if token.kind == SymbolTokenKind::Annotation {
+                            // Quoted text is a §8.2 text string; a decoration's
+                            // name is not.
+                            text: if matches!(
+                                token.kind,
+                                SymbolTokenKind::Annotation | SymbolTokenKind::ChordSymbol
+                            ) {
                                 crate::text::decode_text_string(&token.text)
                             } else {
                                 token.text.clone()

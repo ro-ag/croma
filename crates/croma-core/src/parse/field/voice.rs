@@ -1,6 +1,8 @@
 //! Voice (`V:`) and score (`%%score`/`I:score`) directive field parsing.
 
-use super::misc::{is_escaped, split_first_word, trim_quoted_value_span, trim_value_span};
+use super::misc::{
+    is_escaped, on_one_line, split_first_word, trim_quoted_value_span, trim_value_span,
+};
 use super::*;
 use crate::diagnostic::Span;
 
@@ -29,6 +31,8 @@ pub(super) fn upsert_voice_definition(
         // ABC 2.1 §7.1 lets a voice be described over several `V:` lines: a
         // later line adds to the earlier ones, and wins where both set a value.
         let earlier = std::mem::replace(existing, voice);
+        // What stands between the two lines (`%%MIDI`) belongs to the voice too.
+        existing.span = earlier.span;
         inherit_voice_definition(&mut existing.value, earlier.value);
     } else {
         voices.push(voice);
@@ -155,7 +159,13 @@ fn voice_property_tokens(value: &str, offset: usize) -> Vec<VoiceProperty> {
             let key = trim_value_span(&token[..eq_offset], offset + start);
             let value_start = start + eq_offset + 1;
             let raw_value = &value[value_start..index];
-            let parsed_value = trim_quoted_value_span(raw_value, offset + value_start);
+            // A name is a text string (ABC 2.1 §8.2), whose own escapes are undone
+            // when it is decoded.
+            let is_name = matches!(
+                key.value.to_ascii_lowercase().as_str(),
+                "name" | "nm" | "subname" | "snm" | "sname"
+            );
+            let parsed_value = trim_quoted_value_span(raw_value, offset + value_start, !is_name);
             properties.push(VoiceProperty {
                 key,
                 value: parsed_value,
@@ -227,5 +237,8 @@ pub(crate) fn parse_score_directive(value: Spanned<String>) -> ScoreDirective {
             kind,
         });
     }
-    ScoreDirective { value, tokens }
+    ScoreDirective {
+        value: Spanned::new(on_one_line(&value.value), value.span),
+        tokens,
+    }
 }

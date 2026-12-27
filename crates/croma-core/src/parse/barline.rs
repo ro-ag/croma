@@ -197,19 +197,31 @@ impl<'line> MusicLineParser<'line> {
                 if self.peek_char() == Some('-') {
                     self.bump_char();
                     if let Some(second) = self.parse_number_token() {
-                        endings.push(VariantEndingPart::Range {
-                            start: first,
-                            end: second,
-                            span: Span::new(first.span.start, second.span.end),
-                        });
+                        // A range written backwards names the same endings; one
+                        // from 0 has no ending there.
+                        let span = Span::new(first.span.start, second.span.end);
+                        let (start, end) = if second.value < first.value {
+                            (second, first)
+                        } else {
+                            (first, second)
+                        };
+                        if start.value == 0 || start != first {
+                            self.diagnostics.push(invalid_repeat_ending_warning(span));
+                        }
+                        if start.value > 0 {
+                            endings.push(VariantEndingPart::Range { start, end, span });
+                        }
                     } else {
                         endings.push(VariantEndingPart::Single(first));
                         self.diagnostics
                             .push(invalid_repeat_ending_warning(self.span(start, self.index)));
                         break;
                     }
-                } else {
+                } else if first.value > 0 {
                     endings.push(VariantEndingPart::Single(first));
+                } else {
+                    self.diagnostics
+                        .push(invalid_repeat_ending_warning(first.span));
                 }
 
                 if self.peek_char() == Some(',') {

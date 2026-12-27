@@ -81,17 +81,23 @@ pub(super) fn mode_for_version(version: &AbcVersion) -> Option<ParseMode> {
     }
 }
 
-pub(super) fn trim_quoted_value_span(value: &str, start_offset: usize) -> Spanned<String> {
+/// The value without its quotes, on one line; `unescape` undoes `\"` and `\\`.
+pub(super) fn trim_quoted_value_span(
+    value: &str,
+    start_offset: usize,
+    unescape: bool,
+) -> Spanned<String> {
     let trimmed = trim_value_span(value, start_offset);
     if trimmed.value.len() >= 2 && trimmed.value.starts_with('"') && trimmed.value.ends_with('"') {
         let inner_start = trimmed.span.start + 1;
         let inner_end = trimmed.span.end.saturating_sub(1);
-        return Spanned::new(
-            crate::escape::unescape_quoted(&on_one_line(
-                &trimmed.value[1..trimmed.value.len() - 1],
-            )),
-            Span::new(inner_start, inner_end),
-        );
+        let inner = on_one_line(&trimmed.value[1..trimmed.value.len() - 1]);
+        let inner = if unescape {
+            crate::escape::unescape_quoted(&inner)
+        } else {
+            inner
+        };
+        return Spanned::new(inner, Span::new(inner_start, inner_end));
     }
     trimmed
 }

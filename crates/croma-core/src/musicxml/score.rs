@@ -807,8 +807,11 @@ fn measure_sequences<'score>(
         }
     }
     for sequence in &mut sequences {
+        // What takes no time comes before the note at its onset, also when it was
+        // written later in the source, in an `&` layer.
         sequence.events.sort_by(|left, right| {
             compare_fraction(left.onset(), right.onset())
+                .then_with(|| left.advances_time().cmp(&right.advances_time()))
                 .then_with(|| left.source_start().cmp(&right.source_start()))
         });
     }

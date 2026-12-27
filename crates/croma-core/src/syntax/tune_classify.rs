@@ -27,6 +27,8 @@ struct LineMapBuilder<'source> {
     pending_music_continuation: Option<PendingMusicContinuation>,
     typeset_text_block_start: Option<usize>,
     in_begintext_block: bool,
+    /// Whether an `%%endtext` ends the block before another tune starts.
+    begintext_closes: bool,
 }
 
 impl<'source> LineMapBuilder<'source> {
@@ -44,6 +46,7 @@ impl<'source> LineMapBuilder<'source> {
             pending_music_continuation: None,
             typeset_text_block_start: None,
             in_begintext_block: false,
+            begintext_closes: false,
         }
     }
 
@@ -56,6 +59,10 @@ impl<'source> LineMapBuilder<'source> {
                 continue;
             };
 
+            if self.in_begintext_block && text.trim().is_empty() && !self.begintext_closes {
+                // Nothing ends the block, so the blank line ends the tune as usual.
+                self.in_begintext_block = false;
+            }
             let raw_line = classify_raw_line(
                 index,
                 source_line.full_span(),
@@ -483,6 +490,16 @@ impl<'source> LineMapBuilder<'source> {
         }
     }
 
+    fn endtext_follows(&self, index: usize) -> bool {
+        (index + 1..self.source.line_count())
+            .filter_map(|next| self.source.line_text(next))
+            .map(str::trim_start)
+            .take_while(|text| !text.starts_with("X:"))
+            .any(|text| {
+                directive_name(text).is_some_and(|name| name.eq_ignore_ascii_case("endtext"))
+            })
+    }
+
     fn update_begintext_state(&mut self, line: &ClassifiedLine, text: &str) {
         if line.kind != LineKind::TypesetTextDirective {
             return;
@@ -493,6 +510,9 @@ impl<'source> LineMapBuilder<'source> {
         };
 
         if name.eq_ignore_ascii_case("begintext") {
+            if !self.in_begintext_block {
+                self.begintext_closes = self.endtext_follows(line.index);
+            }
             self.in_begintext_block = true;
         } else if name.eq_ignore_ascii_case("endtext") {
             self.in_begintext_block = false;
@@ -612,7 +632,7 @@ fn classify_raw_line(
         score_line_break: ScoreLineBreak::NotApplicable,
     };
 
-    if content.trim_end().is_empty() {
+    if content.trim_end().is_empty() && !in_begintext_block {
         line.kind = LineKind::EmptyLine;
         line.content_span = Span::new(text_span.end, text_span.end);
         line.trailing_comment = None;

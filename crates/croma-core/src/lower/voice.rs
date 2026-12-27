@@ -313,6 +313,24 @@ impl LoweringState {
         }
     }
 
+    /// Gives the note before this one the grace group that `[I:cr ag]` says ends
+    /// it, and returns what is left for this one.
+    fn settle_after_graces<'bundle>(
+        &mut self,
+        bundle: &'bundle AttachmentBundle,
+    ) -> std::borrow::Cow<'bundle, AttachmentBundle> {
+        let mut bundle = std::borrow::Cow::Borrowed(bundle);
+        if std::mem::take(&mut self.pending_musicxml_after_grace) && !bundle.grace_groups.is_empty()
+        {
+            let grace = bundle.to_mut().grace_groups.remove(0);
+            self.push_pending_grace_group(grace, true, true);
+        }
+        if (self.pending_grace_groups.iter()).all(|group| group.force_after_previous) {
+            self.attach_pending_grace_groups_to_previous_note();
+        }
+        bundle
+    }
+
     /// Build the lowered attachment bundle for a timed event, prepending any
     /// grace groups, chord symbols, and annotations that the parser flushed
     /// ahead of their note (see `pending_grace_groups` /
@@ -321,6 +339,7 @@ impl LoweringState {
     /// attachments, and multiple flushed items keep their relative order. The
     /// buffers are drained once consumed.
     pub(crate) fn take_timed_attachments(&mut self, bundle: &AttachmentBundle) -> EventAttachments {
+        let bundle = &*self.settle_after_graces(bundle);
         let mut pending_graces = self.take_pending_grace_group_attachments();
         let mut attachments = attachment_bundle_model(bundle, self);
         if !pending_graces.is_empty() {
@@ -638,6 +657,7 @@ impl LoweringState {
         // annotations) attach to the chord as a whole (its first member),
         // mirroring chord-level attachments. They were written before the
         // chord, so lower them before any chord member resolves accidentals.
+        let bundle = self.settle_after_graces(&chord.attachments);
         let mut pending_graces = self.take_pending_grace_group_attachments();
         let mut pending_symbols: Vec<TextAttachment> =
             self.pending_chord_symbols.drain(..).collect();
@@ -648,7 +668,7 @@ impl LoweringState {
             .collect();
         let mut pending_decorations: Vec<DecorationAttachment> =
             self.pending_decorations.drain(..).collect();
-        let chord_attachments = attachment_bundle_model(&chord.attachments, self);
+        let chord_attachments = attachment_bundle_model(&bundle, self);
 
         let mut events = Vec::with_capacity(chord.members.len());
         for (index, member) in chord.members.iter().enumerate() {
@@ -1183,9 +1203,22 @@ impl LoweringState {
             .lowered
             .iter()
             .rev()
-            .take_while(|event| !matches!(event, LoweredEvent::Untimed(Event::Barline { .. })))
+            .take_while(|event| {
+                // Another `&` layer starts the measure again.
+                !matches!(
+                    event,
+                    LoweredEvent::Untimed(Event::Barline { .. }) | LoweredEvent::Overlay(_)
+                )
+            })
             .fold(Fraction::zero(), |total, event| match event {
-                LoweredEvent::Timed(timed) => total.saturating_add(timed.event.duration),
+                LoweredEvent::Timed(timed)
+                    if !matches!(
+                        timed.event.kind,
+                        LoweredEventAtomKind::Note { chord: true, .. }
+                    ) =>
+                {
+                    total.saturating_add(timed.event.duration)
+                }
                 _ => total,
             });
         !elapsed.less_than(expected)
@@ -1268,11 +1301,12 @@ impl LoweringState {
     /// a rest, so stopping on an earlier note would put its end before its start.
     fn slur_stop_event_index(&self, pair_id: u32) -> Option<usize> {
         let starts_here = |event: &LoweredEvent| match event {
-            LoweredEvent::Timed(timed) => timed
-                .attachments
-                .slurs
-                .iter()
-                .any(|slur| slur.pair_id == pair_id && slur.role == SlurRole::Start),
+            LoweredEvent::Timed(timed) => {
+                let graces = timed.attachments.grace_groups.iter();
+                (timed.attachments.slurs.iter())
+                    .chain(graces.flat_map(|grace| &grace.slurs))
+                    .any(|slur| slur.pair_id == pair_id && slur.role == SlurRole::Start)
+            }
             _ => false,
         };
         let mut last_rest = None;

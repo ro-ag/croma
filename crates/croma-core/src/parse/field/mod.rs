@@ -585,6 +585,7 @@ struct FieldParser<'source> {
     tunes: Vec<Option<ParsedTuneFields>>,
     /// Field line -> every `+:` line that continues it, in source order.
     continuations: HashMap<usize, Vec<usize>>,
+    long_time_symbol_seen: bool,
 }
 
 impl<'source> FieldParser<'source> {
@@ -604,6 +605,7 @@ impl<'source> FieldParser<'source> {
             file_header: FieldState::from_options(options),
             tunes,
             continuations: field_continuations(surface),
+            long_time_symbol_seen: false,
         }
     }
 
@@ -784,7 +786,10 @@ impl<'source> FieldParser<'source> {
 
     fn parse_field_kind(&mut self, code: char, value: Spanned<String>) -> ParsedFieldKind {
         match code {
-            'X' => ParsedFieldKind::Reference(value),
+            'X' => ParsedFieldKind::Reference(Spanned::new(
+                misc::on_one_line(&value.value),
+                value.span,
+            )),
             'T' => ParsedFieldKind::Title(value),
             'M' => {
                 let meter = parse_meter(&value.value);
@@ -909,6 +914,9 @@ impl<'source> FieldParser<'source> {
                 directive: parse_score_directive(rest),
             }),
             "cr ts" | "croma-time-symbol" => {
+                if directive_lower == "croma-time-symbol" {
+                    self.warn_deprecated_time_symbol(directive.span);
+                }
                 ParsedFieldKind::Interpretation(InterpretationField::CromaTimeSymbol {
                     value: rest,
                 })
@@ -930,6 +938,21 @@ impl<'source> FieldParser<'source> {
                 })
             }
         }
+    }
+
+    /// Once a document, as for the inline carriers.
+    fn warn_deprecated_time_symbol(&mut self, span: Span) {
+        use crate::lower::{carrier::TIME_SYMBOL_LONG, deprecated_carrier_spelling_warning};
+        if !self.long_time_symbol_seen
+            && (self.options.diagnostics).should_emit_croma_carrier_warning(TIME_SYMBOL_LONG)
+        {
+            self.diagnostics.push(deprecated_carrier_spelling_warning(
+                span,
+                TIME_SYMBOL_LONG,
+                "ts",
+            ));
+        }
+        self.long_time_symbol_seen = true;
     }
 
     fn push_field(&mut self, field: ParsedField) -> usize {

@@ -15,6 +15,9 @@ pub(crate) const COMPACT_NAMESPACE: &str = "cr";
 /// The long name of the one carrier that is always a `%%` line.
 pub(crate) const PART_INSTRUMENT_LONG: &str = "croma-musicxml-instrument";
 
+/// The long name of the carrier that also stands on a line before a header `M:`.
+pub(crate) const TIME_SYMBOL_LONG: &str = "croma-time-symbol";
+
 /// The registry: (compact code, long-form name). Every carrier has a code, and
 /// the code is the only spelling croma writes.
 pub(crate) const COMPACT_CARRIERS: [(&str, &str); 23] = [
@@ -46,6 +49,20 @@ pub(crate) const COMPACT_CARRIERS: [(&str, &str); 23] = [
 /// Codes whose fields have a shorter spelling of their own. Every other code
 /// only shortens the name; what follows it is the same in both spellings.
 const RESPELLED_CODES: [&str; 8] = ["dp", "ht", "htx", "le", "mr", "kr", "ec", "mf"];
+
+/// The fields of a `%%` line that is the carrier `long`, in either spelling.
+pub(crate) fn line_carrier_fields(
+    directive: &crate::syntax::PreservedDirectiveSyntax,
+    long: &str,
+) -> Option<String> {
+    let (name, value) = (&directive.name.value, &directive.value.value);
+    if name.eq_ignore_ascii_case(long) {
+        return Some(value.clone());
+    }
+    let expanded = expand_compact_carrier(&format!("{name} {value}"))?;
+    let rest = expanded.strip_prefix(long)?;
+    (rest.is_empty() || rest.starts_with(' ')).then(|| rest.trim_start().to_owned())
+}
 
 /// Rewrite `cr <code> [fields]` into its long-form equivalent, or `None` when
 /// the value is not a registered compact carrier (an unknown code, a bare `cr`,

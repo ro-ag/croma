@@ -82,6 +82,9 @@ impl<'score> MusicXmlWriter<'score> {
                         part,
                         tuplet_numbers,
                     );
+                    // Direction-class grace decorations follow the grace note;
+                    // directions before a grace run are principal-note prefixes.
+                    self.write_harmony_and_directions(&attachments, sequence, part);
                     first_note = false;
                 }
                 GraceEventKind::Rest(rest) => {
@@ -111,6 +114,7 @@ impl<'score> MusicXmlWriter<'score> {
                 }
                 GraceEventKind::Chord(notes) => {
                     let mut event_first_note = true;
+                    let mut written = Vec::with_capacity(notes.len());
                     for note in notes {
                         let attachments = if event_first_note {
                             grace_event_attachments(group, event, first_note, note)
@@ -133,8 +137,13 @@ impl<'score> MusicXmlWriter<'score> {
                             part,
                             tuplet_numbers,
                         );
+                        written.push(attachments);
                         first_note = false;
                         event_first_note = false;
+                    }
+                    // Nothing may stand between the notes of a chord.
+                    for attachments in &written {
+                        self.write_harmony_and_directions(attachments, sequence, part);
                     }
                 }
             }
@@ -169,9 +178,6 @@ impl<'score> MusicXmlWriter<'score> {
             tuplet_numbers,
             EventEngrave::EMPTY,
         );
-        // Direction-class grace decorations follow the grace note; directions
-        // before a grace run are principal-note prefixes.
-        self.write_harmony_and_directions(attachments, sequence, part);
     }
 }
 
