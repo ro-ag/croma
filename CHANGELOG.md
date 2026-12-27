@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Every private carrier now has a short code, and croma writes only the short
+  form: `[I:cr <code> …]`, or `%%cr in …` for a part's instruments. The new codes
+  are `in`, `ni`, `ld`, `tp`, `st`, `ik`, `im`, `ts`, `sb`, `tu`, `ag`, `cc`, `bs`,
+  `mn` and `xs` (see `docs/carriers.md`). The long spelling is still read until 2.0,
+  with a deprecation warning, and `croma fmt` rewrites it, now also on `I:` and
+  `%%` lines. A croma that predates a code ignores carriers written with it.
+- `croma fmt` rejects `--diagnostics` and `--warnings-as-errors`, which it used to
+  accept and ignore.
+- `carrier_migrations` (croma-fmt) lists only the migrations `format` makes.
+
+### Fixed
+
+- Reading ABC: every `+:` line continues its field; `I:linebreak !` is honoured;
+  `I:decoration` applies from where it is written; `K:none` and `K:HP` accept
+  modifiers; `["text" [CEG]` is an ending, not a chord; body `V:` lines accept clef
+  names with a suffix such as `bass-8`; repeated `V:` definitions are merged;
+  `%%score` accepts comments, `,` and `*`; slurs and dotted ties inside chords and
+  grace groups are kept; standard header fields such as `S:` and `B:` no longer
+  warn, while `M:4/0`, `L:1/0`, `C//2`, an empty chord and `:[2` now do; entity
+  decoding takes linear time.
+- Building the score: `M:2+3/8`; ties that check the sounding pitch; voice overlays
+  that keep ties, meter changes and inline fields apart from the main voice;
+  `"G"y` no longer uses up a tuplet slot; `K:Hp`, `[K:^F]` after `K:none`, and a mid-tune
+  `Q:120` that follows `L:`; `[V:]` with `[I:MIDI]`; grace notes under `octave=` and
+  octave clefs; lyrics after a continued `w:` and after a line with too many
+  syllables; slurs that end on a rest; per-note instruments on chords; the clef of
+  a voice first defined in the tune body.
+- Writing ABC: mid-tune clef and octave changes, cross-voice slur pairs, dotted
+  ties and slurs, unquoted `Q:` text, and `%`, quotes and line breaks in names and
+  text all survive being read again.
+- Writing MusicXML: valid element order for grace chords and non-traditional
+  keys; slur, tie and tuplet numbers stay within 1 to 16; one barline and one ending
+  per side; ending lists such as `1,2,3`; characters XML cannot hold are removed;
+  mid-tune tempos with unusual beats; playback-only tempos; directions on inner
+  chord notes; `clef=none`; volume and pan in range. With `--engrave`, beams
+  and stems follow mid-tune meter and clef changes.
+- Reading MusicXML: changes of `<divisions>` persist and differ between parts; an
+  unreasonable `<staves>` count is capped; parts whose only voice is not `1`; key and
+  meter changes reach every voice; `<octave-change>`; repeats without a
+  `<bar-style>`; tempo directions with a `<voice>`; nested tuplets; endings with
+  text; keys without `<key-accidental>`; chord qualities such as `Dim`; elided
+  syllables; meters that mix additive and plain parts; quadratic time on scores
+  with many part groups.
+- `croma fmt`: a comment after `\` stays a comment; a bare carriage return ends a line;
+  a leading byte order mark is kept; every tune of a file is checked before an
+  edit is kept.
+- `croma-lsp`: edits past the end of a line keep its line break; positions on the first
+  line count a byte order mark; hover explains the staccato dot; completion stays
+  quiet in comments and field values.
+- Tree-sitter grammar: ties after a length (`C2-C`), quoted text at the start of a
+  chord, escaped quotes, a last line without a line break, and CR line endings.
+
 ## [1.4.0] - 2026-10-19
 
 ### Fixed
