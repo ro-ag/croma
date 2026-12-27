@@ -380,3 +380,14 @@ fn inline_voice_prefix_is_never_dropped() {
         verify::pitch_seq_of(&out, ParseOptions::default()),
     );
 }
+
+#[test]
+fn the_long_tuplet_decoration_gets_its_short_spelling() {
+    let long = "X:1\nL:1/8\nK:C\n(3!musicxml-tuplet-detail-v1-byes!CDE F2 |\n";
+    let short = fmt(long);
+    assert!(short.contains("!cr-td-yes!"), "{short}");
+    assert!(!short.contains("musicxml-tuplet"), "{short}");
+    let xml = |abc: &str| verify::musicxml_of(abc, ParseOptions::default());
+    assert!(xml(long).is_some_and(|xml| xml.contains("bracket=\"yes\"")));
+    assert_eq!(xml(long), xml(&short));
+}

@@ -2132,7 +2132,7 @@ fn foreign_tuplet_display_survives_abc_projection() {
 </score-partwise>"#;
     let report = read_musicxml(xml);
     let score = report.value;
-    let carrier = "musicxml-tuplet-detail-v1-byes-a2-quarter-0-n2-quarter-0";
+    let carrier = "cr-td-yes-a2-quarter-0-n2-quarter-0";
     assert!(
         attachments_at(&score, 0)
             .decorations

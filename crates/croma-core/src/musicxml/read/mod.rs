@@ -5238,6 +5238,7 @@ pub fn complete_score_for_abc(score: &mut Score) {
             {
                 key.display = key_display_for_abc(key);
             }
+            drop_ties_to_another_pitch_for_abc(voice);
             renumber_voice_tuplet_pair_ids(voice);
             reproject_grace_slurs_for_abc(voice);
             reproject_zero_duration_prefixes_for_abc(voice);
@@ -5646,6 +5647,45 @@ fn share_key_and_meter_for_abc(part: &mut Part) {
                 );
             }
             voice.events.insert(position, change);
+        }
+    }
+}
+
+/// Drop a tie whose next note on that staff line has another accidental.
+///
+/// MusicXML can hold a tie that stops nowhere. In ABC the tie would carry its
+/// accidental over the bar line to the next note of that letter and octave.
+#[cfg(feature = "musicxml-reader")]
+fn drop_ties_to_another_pitch_for_abc(voice: &mut Voice) {
+    use std::collections::HashMap;
+
+    let starts = |attachments: &EventAttachments| {
+        (attachments.ties.iter()).any(|tie| tie.role == TieRole::Start)
+    };
+    let mut next: HashMap<(char, i8), i8> = HashMap::new();
+    for event in voice.events.iter_mut().rev() {
+        let is_loose = |pitch: &Pitch, next: &HashMap<(char, i8), i8>| {
+            (next.get(&(pitch.step, pitch.octave))).is_some_and(|alter| *alter != pitch.alter)
+        };
+        match &mut event.kind {
+            TimedEventKind::Note(note) => {
+                if starts(&event.attachments) && is_loose(&note.pitch, &next) {
+                    (event.attachments.ties).retain(|tie| tie.role != TieRole::Start);
+                }
+                next.insert((note.pitch.step, note.pitch.octave), note.pitch.alter);
+            }
+            TimedEventKind::Chord(chord) => {
+                for member in &mut chord.members {
+                    if starts(&member.attachments) && is_loose(&member.pitch, &next) {
+                        (member.attachments.ties).retain(|tie| tie.role != TieRole::Start);
+                    }
+                }
+                for member in &chord.members {
+                    let pitch = &member.pitch;
+                    next.insert((pitch.step, pitch.octave), pitch.alter);
+                }
+            }
+            _ => {}
         }
     }
 }

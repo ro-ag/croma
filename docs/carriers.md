@@ -87,6 +87,12 @@ The registry is closed — only these 23 codes exist:
 | `mn` | `croma-measure-number` | as in the long form |
 | `xs` | `croma-xvoice-slur` | as in the long form |
 
+One more private spelling is a decoration, not an `[I:]` field, because it belongs to
+the note it stands before: `!cr-td-yes!` says how a tuplet's bracket is drawn, and
+`!cr-td-yes-a3-eighth-0-n2-eighth-0!` adds the numbers MusicXML shows for it. It was
+written `!musicxml-tuplet-detail-v1-byes!` before 1.5; that is still read, and
+`croma fmt` rewrites it.
+
 The first eight rows also shorten the fields; there the two spellings differ in more
 than the name:
 

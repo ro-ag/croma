@@ -687,6 +687,20 @@ mod reading_musicxml {
     }
 
     #[test]
+    fn a_tie_that_stops_nowhere_does_not_alter_the_next_note() {
+        let flat = "<note><pitch><step>A</step><alter>-1</alter><octave>4</octave></pitch><duration>72</duration><tie type=\"start\"/><voice>1</voice><type>whole</type><accidental>flat</accidental></note>";
+        let xml = part(
+            "",
+            &format!(
+                "{flat}</measure><measure number=\"2\">{}",
+                note("A", 72, "")
+            ),
+        );
+        let (_, abc) = read(&xml);
+        assert_eq!(notes(&xml_and_codes(&abc).0), "Ab4 A4", "{abc}");
+    }
+
+    #[test]
     fn repeats_and_endings_as_other_programs_write_them() {
         let music = format!(
             "<barline location=\"left\"><ending number=\"1\" type=\"start\">1.</ending>\

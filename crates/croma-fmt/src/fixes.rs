@@ -296,11 +296,14 @@ pub(crate) fn migrate_carriers(source: &str, options: ParseOptions) -> (Cow<'_, 
     (Cow::Owned(working.text), changes)
 }
 
+/// The long spelling of the `!cr-td-…!` decoration, up to its first value.
+const TUPLET_DISPLAY_LONG: &str = "musicxml-tuplet-detail-v1-b";
+
 /// Every carrier respelling `source` could have, in source order, ungated.
 fn carrier_candidates(source: &str, options: ParseOptions) -> Vec<Change> {
     // Parsing is the expensive part and the overwhelming majority of ABC files
-    // contain no carrier at all; every long spelling contains this substring.
-    if !source.contains("croma-") {
+    // contain no carrier at all; every long spelling contains one of these.
+    if !source.contains("croma-") && !source.contains(TUPLET_DISPLAY_LONG) {
         return Vec::new();
     }
     let report = parse_document(source, options);
@@ -322,13 +325,28 @@ fn carrier_compaction(source: &str, document: &croma_core::AbcDocument, out: &mu
     for tune in &document.music.tunes {
         for line in &tune.lines {
             for item in &line.items {
-                let MusicItem::InlineField(inline) = item else {
-                    continue;
-                };
-                if inline.code != 'I' {
-                    continue;
+                if let MusicItem::InlineField(inline) = item
+                    && inline.code == 'I'
+                {
+                    propose_compact(source, inline.value.span, out);
                 }
-                propose_compact(source, inline.value.span, out);
+            }
+            for token in &line.tokens {
+                let start = token.span.start + 1;
+                let is_long = token.kind == MusicTokenKind::Decoration
+                    && (source.get(start..token.span.end))
+                        .is_some_and(|name| name.starts_with(TUPLET_DISPLAY_LONG));
+                if is_long {
+                    out.push(Change {
+                        kind: FixKind::CarrierCompaction,
+                        span: Span {
+                            start,
+                            end: start + TUPLET_DISPLAY_LONG.len(),
+                        },
+                        before: TUPLET_DISPLAY_LONG.to_owned(),
+                        after: "cr-td-".to_owned(),
+                    });
+                }
             }
         }
     }
