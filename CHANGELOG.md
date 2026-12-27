@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `croma_core::analysis`: facts about a lowered score that otherwise take
+  reading and counting the whole text. `outline` gives bars, voices with their
+  ranges and silent bars, meter, key and tempo changes, sections, repeats and
+  passages that come back. `analyze_harmony` gives keys, chords with Roman
+  numerals and inversions, and cadences, for all voices or some; readings that
+  could go another way are marked, with the runner-up.
+- `croma analyze [--bars A-B] [--voice ID]` prints both as compact text.
+
 ## [1.4.0] - 2026-10-19
 
 ### Fixed

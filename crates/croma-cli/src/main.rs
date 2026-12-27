@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use anstream::stderr as color_stderr;
 use clap::Parser;
+use croma_core::analysis::{HarmonyOptions, analyze_harmony, outline};
 use croma_core::{
     AbcDocument, AbcWriteOptions, Diagnostic, LowerOptions, MusicXmlWriteOptions, ParseOptions,
     ParseReport, Score, Severity, SourceText, lower_score, parse_document, write_abc,
@@ -21,8 +22,8 @@ mod agent;
 mod cli;
 
 use cli::{
-    AgentArgs, CheckArgs, Cli, Command, CommonArgs, DiagnosticsFormat, DumpArgs, DumpKind, FmtArgs,
-    XmlArgs,
+    AgentArgs, AnalyzeArgs, CheckArgs, Cli, Command, CommonArgs, DiagnosticsFormat, DumpArgs,
+    DumpKind, FmtArgs, XmlArgs,
 };
 #[cfg(feature = "musicxml-reader")]
 use cli::{Musicxml2abcArgs, ReadArgs, ReadFormat};
@@ -59,6 +60,7 @@ fn run(cli: Cli) -> Result<ExitCode, CliError> {
         Command::Check(args) => run_check(args),
         Command::Dump(args) => run_dump(args),
         Command::Fmt(args) => run_fmt(args),
+        Command::Analyze(args) => run_analyze(args),
         Command::Agent(args) => run_agent(args),
         #[cfg(feature = "musicxml-reader")]
         Command::Read(args) => run_read(args),
@@ -174,6 +176,34 @@ fn run_dump(args: DumpArgs) -> Result<ExitCode, CliError> {
         }
     }
 
+    flush_stdout()?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_analyze(args: AnalyzeArgs) -> Result<ExitCode, CliError> {
+    let AnalyzeArgs {
+        file,
+        bars,
+        voices,
+        common,
+    } = args;
+    let source = read_source(&file)?;
+    let source_text = SourceText::with_file_name(source.clone(), file.display().to_string());
+    let report = parse_document(&source, common.parse_options());
+    let mut diagnostics = report.diagnostics;
+    let lower_report = lower_score(&report.value, LowerOptions);
+    diagnostics.extend(lower_report.diagnostics);
+    emit_diagnostics(&common, &source_text, &file, &diagnostics)?;
+    if diagnostics_should_fail(&diagnostics, common.warnings_as_errors()) {
+        return Ok(ExitCode::FAILURE);
+    }
+    let Some(score) = lower_report.value else {
+        return Ok(ExitCode::FAILURE);
+    };
+    let (first, last) = bars.unwrap_or((1, u32::MAX));
+    let options = HarmonyOptions::default().voices(voices);
+    print!("{}", outline(&score));
+    print!("{}", analyze_harmony(&score, &options).to_text(first, last));
     flush_stdout()?;
     Ok(ExitCode::SUCCESS)
 }
