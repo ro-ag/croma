@@ -477,11 +477,13 @@ impl SlurNumbers {
         self.active.remove(index).number
     }
 
-    /// The lowest free number; MusicXML's `number-level` ends at 16.
-    fn lowest_available_number(&self) -> u32 {
+    /// The lowest free number; MusicXML's `number-level` ends at 16. When all are
+    /// taken, the oldest slur is almost surely one that never closes: it gives up
+    /// its number.
+    fn lowest_available_number(&mut self) -> u32 {
         (1..=16)
             .find(|number| !self.number_is_active(*number))
-            .unwrap_or(16)
+            .unwrap_or_else(|| self.active.remove(0).number)
     }
 
     fn number_is_active(&self, number: u32) -> bool {

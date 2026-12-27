@@ -214,14 +214,13 @@ impl LoweringState {
     /// is lowered, BEFORE `finish_pending_tie_if_possible` runs — so the carry
     /// must already exist at the barline and a drop can only be retroactive.
     pub(crate) fn reset_measure_accidentals_at_barline(&mut self) {
-        self.accidental_state = self.barline_tie_carries(&self.pending_ties);
-        if self.parked_layers.is_empty() {
-            return;
-        }
-        // Every `&` layer starts the next measure afresh as well. A tie parked
-        // for a layer this measure did not have has nothing left to reach.
+        // Every `&` layer starts the next measure afresh. A tie parked for a layer
+        // this measure did not have has nothing left to reach.
         let reached = self.layer;
-        self.switch_layer(0);
+        if !self.parked_layers.is_empty() {
+            self.switch_layer(0);
+        }
+        self.accidental_state = self.barline_tie_carries(&self.pending_ties);
         for layer in 1..self.parked_layers.len() {
             let ties = std::mem::take(&mut self.parked_layers[layer].pending_ties);
             if layer > reached {

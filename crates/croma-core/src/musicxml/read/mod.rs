@@ -5608,17 +5608,18 @@ fn share_key_and_meter_for_abc(part: &mut Part) {
             }
         }
         for mut change in missing {
-            // A voice has no measure where it has no notes: it changes at its next.
-            let Some(measure) = voice
+            // A voice has no measure where it has no notes. It gets an empty one, so
+            // that the change stays in its bar; after its last note it needs none.
+            let place = voice
                 .measures
-                .iter()
-                .find(|measure| measure.id.index >= change.measure.index)
-            else {
-                continue;
-            };
-            if measure.id.index != change.measure.index {
-                change.measure = measure.id;
-                change.onset = Fraction::zero();
+                .partition_point(|measure| measure.id.index < change.measure.index);
+            match voice.measures.get(place) {
+                None => continue,
+                Some(measure) if measure.id.index == change.measure.index => {}
+                Some(_) => {
+                    voice.measures.insert(place, empty_measure(change.measure));
+                    change.onset = Fraction::zero();
+                }
             }
             match &mut change.kind {
                 TimedEventKind::KeyChange(key) => key.preserve_restatement = false,
@@ -5646,6 +5647,24 @@ fn share_key_and_meter_for_abc(part: &mut Part) {
             }
             voice.events.insert(position, change);
         }
+    }
+}
+
+#[cfg(feature = "musicxml-reader")]
+fn empty_measure(id: MeasureId) -> Measure {
+    Measure {
+        id,
+        display_number: None,
+        source_span: READER_SPAN,
+        expected_duration: None,
+        actual_duration: Fraction::zero(),
+        multiple_rest: None,
+        pickup: false,
+        complete: true,
+        barlines: Vec::new(),
+        repeat_endings: Vec::new(),
+        repeat_ending_closes: Vec::new(),
+        overlays: Vec::new(),
     }
 }
 

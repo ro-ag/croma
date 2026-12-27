@@ -431,6 +431,30 @@ fn overlay_chords_keep_the_tuplet_on_every_member() {
 }
 
 #[test]
+fn accidentals_before_an_overlay_end_at_the_bar() {
+    let xml = clean_xml("X:1\nL:1/4\nM:3/4\nK:G\nd2 ^c & z2 A | ddc |\n");
+    assert!(notes(measure(&xml, 1)).contains("C#5"));
+    assert_eq!(notes(measure(&xml, 2)), "D5 D5 C5");
+}
+
+#[test]
+fn slurs_that_never_close_leave_numbers_for_the_others() {
+    let xml = xml_and_codes(&format!(
+        "X:1\nL:1/4\nM:4/4\nK:C\n{}(CD) EF |\n",
+        "(C (D (E (F | ".repeat(5)
+    ))
+    .0;
+    let bar = measure(&xml, 6);
+    let number = |kind: &str| {
+        let (_, rest) = bar
+            .split_once(&format!("<slur type=\"{kind}\" number=\""))
+            .expect(kind);
+        rest.split('"').next().map(str::to_owned)
+    };
+    assert_eq!(number("start"), number("stop"));
+}
+
+#[test]
 fn ending_ranges_are_written_as_lists() {
     let xml = clean_xml("X:1\nK:C\n|: C |1-3 G :|4 c ||\n");
     assert_has(
@@ -641,6 +665,22 @@ mod reading_musicxml {
             &music,
         ));
         assert_eq!(count(&abc, "[K:G] F8"), 2, "{abc}");
+    }
+
+    #[test]
+    fn a_change_in_a_bar_where_a_voice_is_silent_stays_there() {
+        let second = "<backup><duration>2</duration></backup>";
+        let low = "<note><pitch><step>C</step><octave>3</octave></pitch><duration>2</duration><voice>5</voice><type>half</type><staff>2</staff></note>";
+        let high = "<note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><staff>1</staff></note>";
+        let change = "<attributes><key><fifths>1</fifths></key><time><beats>2</beats><beat-type>4</beat-type></time></attributes>";
+        let xml = format!(
+            "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>P</part-name></score-part></part-list><part id=\"P1\"><measure number=\"1\"><attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>{high}{high}</measure><measure number=\"2\">{change}{high}</measure><measure number=\"3\">{high}{second}{low}</measure></part></score-partwise>"
+        );
+        let (_, abc) = read(&xml);
+        assert!(abc.contains("y | [K:G] [M:2/4] y | C,"), "{abc}");
+        let (again, _) = xml_and_codes(&abc);
+        assert_eq!(again.matches("<beats>").count(), 2, "{abc}\n{again}");
+        assert_eq!(again.matches("<fifths>").count(), 2, "{abc}\n{again}");
     }
 
     #[test]
