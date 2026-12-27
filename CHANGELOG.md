@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `croma fmt` rejects `--diagnostics` and `--warnings-as-errors`, which it used to
   accept and ignore.
 - `carrier_migrations` (croma-fmt) lists only the migrations `format` makes.
+- `ParsedTuneFields` has a new field, `dialect_changes`.
+
+### Security
+
+- `croma` and `croma-lsp` binaries are built with `serde_json` 1.0.157, which fixes
+  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
 
 ### Fixed
 
