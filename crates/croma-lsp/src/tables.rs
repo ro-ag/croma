@@ -265,7 +265,7 @@ pub const DECORATIONS: &[Decoration] = &[
     Decoration {
         name: "staccato",
         doc: "Staccato dot — play the note short and detached. Also written `.`",
-        shorthand: None,
+        shorthand: Some('.'),
     },
     Decoration {
         name: ".",

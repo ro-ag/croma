@@ -61,6 +61,14 @@ fn infer_context(source: &str, text: &SourceText, offset: usize) -> Context {
     let line_start = text.line(line_index).map(|l| l.start()).unwrap_or(0);
     let prefix = source.get(line_start..offset).unwrap_or("");
 
+    // A comment takes any text, and so does the value of every field but `U:`,
+    // which names decorations.
+    let value = prefix.trim_start();
+    if has_open_comment(prefix) || (is_information_field_line(value) && !is_field_line(value, 'U'))
+    {
+        return Context::None;
+    }
+
     // A decoration is being typed: an unmatched `!` or `+` earlier on the line,
     // with no whitespace since (decoration names are whitespace-free). This wins
     // even at column > 0 inside a music line.
@@ -121,6 +129,16 @@ fn in_open_decoration(prefix: &str) -> bool {
     let delim_char = prefix.as_bytes()[delim];
     let count = prefix.bytes().filter(|&b| b == delim_char).count();
     count % 2 == 1
+}
+
+/// Whether a `%` comment starts in the line prefix; `\%` is a percent sign.
+fn has_open_comment(prefix: &str) -> bool {
+    let mut escaped = false;
+    prefix.chars().any(|c| {
+        let opens = c == '%' && !escaped;
+        escaped = c == '\\' && !escaped;
+        opens
+    })
 }
 
 /// A loose check that `prefix` is the start of an information field line: a

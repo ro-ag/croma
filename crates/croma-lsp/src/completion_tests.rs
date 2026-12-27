@@ -126,3 +126,21 @@ fn completion_never_panics_on_garbage() {
         }
     }
 }
+
+#[test]
+fn delimiters_in_field_values_and_comments_offer_nothing() {
+    let source = "X:1\nT:Hello!\nN:A+B\n% Note!\nK:C\nCDEF| % so!\nC!\nU:T=!\n";
+    for at in [pos(1, 8), pos(2, 4), pos(3, 7), pos(5, 11)] {
+        assert!(
+            completion(source, at, PositionEncoding::Utf8).is_empty(),
+            "{at:?}"
+        );
+    }
+    // In music, and in the one field that names decorations, they still do.
+    for at in [pos(6, 2), pos(7, 5)] {
+        assert!(
+            !completion(source, at, PositionEncoding::Utf8).is_empty(),
+            "{at:?}"
+        );
+    }
+}
