@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `15ma`, `15mb`, `22ma`, `22mb`), `!dashes(!` … `!dashes)!` and `!bracket(!` …
   `!bracket)!`. They were dropped both ways. An end covers the note it is on, and
   notes under an octave line keep the pitch that sounds.
+- Words set as a dynamic in MusicXML (`<other-dynamics>dolce`) are read as text
+  under the staff. They were dropped.
 
 ### Fixed
 

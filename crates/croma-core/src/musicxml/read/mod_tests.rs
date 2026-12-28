@@ -10505,3 +10505,13 @@ fn an_end_without_a_start_is_warned_about() {
         read.diagnostics
     );
 }
+
+/// `dolce` set as a dynamic keeps its word and its side of the staff.
+#[test]
+fn words_among_the_dynamics_stay_as_words() {
+    let xml = "<score-partwise><part-list><score-part id=\"P1\"/></part-list><part id=\"P1\"><measure number=\"1\"><direction><direction-type><dynamics><p/><other-dynamics>dolce</other-dynamics></dynamics></direction-type></direction><note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part></score-partwise>";
+    let read = read_musicxml(xml);
+    assert!(read.diagnostics.is_empty(), "{:?}", read.diagnostics);
+    let abc = write_abc(&read.value, AbcWriteOptions::default());
+    assert!(abc.contains("\"_dolce\"!p!"), "{abc}");
+}

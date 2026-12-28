@@ -2505,6 +2505,16 @@ impl Reader {
                     "metronome" if tempo.is_some() => {}
                     "dynamics" => {
                         for dynamic in element_children(element) {
+                            // Words in the place of a dynamic, as `dolce`.
+                            if dynamic.tag_name().name() == "other-dynamics"
+                                && !raw_text(dynamic).trim().is_empty()
+                            {
+                                let below = placement.or(Some("below"));
+                                attachments
+                                    .annotations
+                                    .push(annotation_from_words(dynamic, below));
+                                continue;
+                            }
                             match dynamic_decoration_name(dynamic.tag_name().name()) {
                                 Some(name) => {
                                     attachments
