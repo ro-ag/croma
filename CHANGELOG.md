@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chord symbols with an added or omitted degree (`Cadd9`, `C6/9`, `C9no3`), a
   minor chord with a major seventh (`Cmmaj7`) and the signs `°`, `ø` and `Δ` are
   exported as `<harmony>`. They were exported as plain text.
+- `ExportOptions::engrave`: stems under an octave line point by where the notes
+  are printed, not by the pitch that sounds.
 
 ## [1.6.0] - 2026-12-27
 

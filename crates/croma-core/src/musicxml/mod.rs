@@ -246,6 +246,8 @@ struct MusicXmlWriter<'score> {
     /// header meter at each part start and updated by mid-tune `MeterChange`
     /// events. Drives the engraving beam-grouping table (`None` = free meter).
     active_meter: Option<crate::model::MeterModel>,
+    /// The octave line each voice has open, as [`lines::octave_line_steps`].
+    octave_lines: BTreeMap<String, i32>,
     slur_numbers: SlurNumbers,
     /// Ties are numbered the same way, on their own.
     tie_numbers: SlurNumbers,
@@ -280,6 +282,7 @@ impl<'score> MusicXmlWriter<'score> {
             xml: XmlWriter::new(),
             active_key: score.metadata.key.clone(),
             active_meter: score.metadata.meter.clone(),
+            octave_lines: BTreeMap::new(),
             slur_numbers: SlurNumbers::default(),
             tie_numbers: SlurNumbers::default(),
             lyric_hyphen_open: Vec::new(),

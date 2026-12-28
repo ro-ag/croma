@@ -1246,3 +1246,30 @@ mod reading_musicxml {
         assert_eq!(count(&xml, "<actual-notes>9</actual-notes>"), 4, "{xml}");
     }
 }
+
+/// Under an octave line a stem points by where its note is printed, up to the
+/// note the line ends on and across a barline.
+#[test]
+fn stems_under_an_octave_line_follow_the_printed_note() {
+    let stems = |notes: &str| {
+        let source = format!("X:1\nM:4/4\nL:1/4\nK:C\n{notes}\n");
+        engraved(&source)
+            .split("<stem>")
+            .skip(1)
+            .map(|rest| rest.starts_with("up"))
+            .collect::<Vec<_>>()
+    };
+    let printed = stems("c E F G | A G [EG] c |");
+    // The chord writes its stem on both notes.
+    assert_eq!(
+        printed,
+        [false, true, true, true, true, true, true, true, false]
+    );
+    assert_eq!(stems("c !8va(!e f g | a g !8va)![eg] c |"), printed);
+    assert_eq!(
+        stems("c !15ma(!e' f' g' | a' g' !15ma)![e'g'] c |"),
+        printed
+    );
+    assert_eq!(stems("c !8vb(!E, F, G, | A, G, !8vb)![E,G,] c |"), printed);
+    assert_eq!(stems("c !8va(!!8va)!e F G | A G [EG] c |"), printed);
+}
