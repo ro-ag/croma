@@ -114,7 +114,7 @@ use crate::parse::ParseReport;
 
 use roxmltree::{Document, Node, ParsingOptions};
 
-use super::harmony::parse_chord_symbol;
+use super::harmony::{ChordDegree, DegreeSpelling, parse_chord_symbol};
 use super::lines::{OpenLines, line_mark};
 use super::notation::tuplet_display_decoration_name;
 
@@ -4892,12 +4892,9 @@ fn chord_kind_suffix(kind: &str) -> Option<&'static str> {
         //     abc2xml / music21 do. Mapped to the standard ABC suffix; each
         //     re-parses to a stable chord (power's "5" reads as a degree). ---
         "power" => "5",
-        // `major-minor` (a minor triad + major-7th) has no croma chord-grammar
-        // spelling that re-parses to the same chord ("mmaj7" demotes to <words>),
-        // so it is deliberately unmapped: it falls back to the `<kind>`'s own text
-        // content if present, else is skipped — never an unstable string. The
-        // remaining exotic kinds (`Neapolitan`, `Tristan`, `pedal`, …) likewise
-        // have no chord-symbol spelling and take the same text-content fallback.
+        "major-minor" => "mmaj7",
+        // The remaining exotic kinds (`Neapolitan`, `Tristan`, `pedal`, …) likewise
+        // have no chord-symbol spelling and keep the bare root.
         _ => return None,
     })
 }
@@ -5240,14 +5237,9 @@ fn is_chord_symbol_of(text: &str, harmony: Node<'_, '_>) -> bool {
 fn native_chord_symbol(synthesised: &str, text: &str, harmony: Node<'_, '_>) -> Option<String> {
     let wanted = parse_chord_symbol(synthesised)?;
     let kind = child_element(harmony, "kind").and_then(node_text)?;
-    let bare_degrees = children_named(harmony, "degree").all(|degree| {
-        child_element(degree, "degree-type").is_some_and(|kind| {
-            node_text(kind) == Some("add") && kind.attribute("text") == Some("")
-        })
-    });
-    if !bare_degrees || children_named(harmony, "degree").count() != wanted.degrees.len() {
-        return None;
-    }
+    let wanted_degrees = children_named(harmony, "degree")
+        .map(native_degree)
+        .collect::<Option<Vec<_>>>()?;
     let tone = |step: char, alter: i8| format!("{step}{}", accidental_suffix(alter));
     let root = tone(wanted.root_step, wanted.root_alter);
     let bass = wanted.bass_step.map_or_else(String::new, |step| {
@@ -5257,10 +5249,12 @@ fn native_chord_symbol(synthesised: &str, text: &str, harmony: Node<'_, '_>) -> 
         Some(open) if text.ends_with(')') => text.split_at(open),
         _ => (text, ""),
     };
-    let degrees: String = wanted
-        .degrees
+    let degrees: String = wanted_degrees
         .iter()
-        .map(|degree| format!("{}{}", degree_accidental(degree.alter), degree.value))
+        .map(|degree| {
+            let accidental = degree_accidental(degree.alter);
+            format!("{}{accidental}{}", degree.spelled.text(), degree.value)
+        })
         .collect();
     // As in `synthesise_chord_symbol`, a degree may need to be kept apart.
     ["", " ", " ="].into_iter().find_map(|apart| {
@@ -5274,9 +5268,23 @@ fn native_chord_symbol(synthesised: &str, text: &str, harmony: Node<'_, '_>) -> 
                     && chord.label == text
                     && (chord.root_step, chord.root_alter) == (wanted.root_step, wanted.root_alter)
                     && (chord.bass_step, chord.bass_alter) == (wanted.bass_step, wanted.bass_alter)
-                    && chord.degrees == wanted.degrees
+                    && chord.degrees == wanted_degrees
             })
             .then_some(symbol)
+    })
+}
+
+/// A `<degree>` the writer spells from an ABC chord symbol, or `None` for one
+/// that says its type in another way.
+fn native_degree(degree: Node<'_, '_>) -> Option<ChordDegree> {
+    let degree_type = child_element(degree, "degree-type")?;
+    Some(ChordDegree {
+        value: child_text(degree, "degree-value")?.trim().parse().ok()?,
+        alter: child_text(degree, "degree-alter")?.trim().parse().ok()?,
+        spelled: DegreeSpelling::from_musicxml(
+            node_text(degree_type)?,
+            degree_type.attribute("text")?,
+        )?,
     })
 }
 

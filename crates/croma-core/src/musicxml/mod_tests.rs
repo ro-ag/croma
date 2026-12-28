@@ -1450,6 +1450,13 @@ fn chord_qualities_map_to_musicxml_kinds_matching_abc2xml() {
         ("C13", "dominant-13th"),
         ("Cmaj13", "major-13th"),
         ("Cm13", "minor-13th"),
+        ("Cmmaj7", "major-minor"),
+        ("CmM7", "major-minor"),
+        // Signs.
+        ("C°7", "diminished-seventh"),
+        ("C°", "diminished"),
+        ("CΔ", "major-seventh"),
+        ("Cø7", "half-diminished"),
         // Half-diminished.
         ("Cm7b5", "half-diminished"),
         ("Cmin7b5", "minor-seventh"),
@@ -1513,17 +1520,41 @@ fn altered_trailing_degrees_export_as_add_with_alter() {
 }
 
 #[test]
-fn add_and_omit_word_chords_export_as_words_not_harmony() {
-    // abc2xml's chord grammar has no `add`/`no` tokens, so these symbols do
-    // not parse as harmony at all and fall through to plain text.
-    let source = "X:1\nM:4/4\nL:1/4\nK:C\n\"Cadd9\"C \"C9no3\"D \"Cadd11\"E|\n";
-    let export = export_musicxml(source).expect("word chords should export");
+fn degrees_spelled_with_a_word_or_a_slash_are_harmony() {
+    // [symbol, kind, printed quality, degree type, what is printed before it, value]
+    for (symbol, kind, label, degree_type, text, value) in [
+        ("Cadd9", "major", "", "add", "add", 9),
+        ("Cmadd9", "minor", "m", "add", "add", 9),
+        ("C7add13/E", "dominant", "7", "add", "add", 13),
+        ("C6/9", "major-sixth", "6", "add", "/", 9),
+        ("Cm6/9/G", "minor-sixth", "m6", "add", "/", 9),
+        ("C9no3", "dominant-ninth", "9", "subtract", "no", 3),
+        ("Comit5", "major", "", "subtract", "omit", 5),
+    ] {
+        let source = format!("X:1\nM:4/4\nL:1/4\nK:C\n\"{symbol}\"C4|\n");
+        let xml = export_musicxml(&source).expect("exports").musicxml;
+        assert_balanced_xml(&xml);
+        assert_eq!(count(&xml, "<harmony>"), 1, "{symbol}:\n{xml}");
+        for expected in [
+            format!("<kind text=\"{label}\">{kind}</kind>"),
+            format!("<degree-value>{value}</degree-value>"),
+            format!("<degree-type text=\"{text}\">{degree_type}</degree-type>"),
+        ] {
+            assert!(xml.contains(&expected), "{symbol}: {expected}\n{xml}");
+        }
+    }
+}
 
-    assert_balanced_xml(&export.musicxml);
-    assert_eq!(count(&export.musicxml, "<harmony>"), 0);
-    assert!(export.musicxml.contains("<words>Cadd9</words>"));
-    assert!(export.musicxml.contains("<words>C9no3</words>"));
-    assert!(export.musicxml.contains("<words>Cadd11</words>"));
+#[test]
+fn words_that_only_start_like_a_chord_stay_words() {
+    for words in [
+        "Add9", "Cadd", "Cno", "C/9", "C7/9", "C6/9/", "Cno4", "Dolce", "Eno",
+    ] {
+        let source = format!("X:1\nM:4/4\nL:1/4\nK:C\n\"{words}\"C4|\n");
+        let xml = export_musicxml(&source).expect("exports").musicxml;
+        assert_eq!(count(&xml, "<harmony>"), 0, "{words}");
+        assert!(xml.contains(&format!("<words>{words}</words>")), "{words}");
+    }
 }
 
 #[test]

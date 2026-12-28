@@ -83,21 +83,21 @@ impl<'score> MusicXmlWriter<'score> {
             }
             self.xml.end("bass");
         }
-        // Trailing chord degrees are emitted as added degrees, mirroring
-        // abc2xml (which only ever produces `degree-type = add`). ABC spells
-        // them bare (`C7b9`), so an ABC-native chord prints no "add".
-        let degree_attrs: &[(&str, &str)] = match musicxml_harmony_text {
-            HarmonyKindText::AbcNative => &[("text", "")],
-            _ => &[],
-        };
         for degree in &chord.degrees {
+            // An ABC-native chord prints what the symbol has before the degree:
+            // nothing in `C7b9`, `add` in `Cadd9`, the slash in `C6/9`.
+            let native = [("text", degree.spelled.text())];
+            let degree_attrs: &[(&str, &str)] = match musicxml_harmony_text {
+                HarmonyKindText::AbcNative => &native,
+                _ => &[],
+            };
             self.xml.start("degree", &[]);
             self.xml
                 .text_element("degree-value", &degree.value.to_string());
             self.xml
                 .text_element("degree-alter", &degree.alter.to_string());
             self.xml
-                .text_element_attrs("degree-type", degree_attrs, "add");
+                .text_element_attrs("degree-type", degree_attrs, degree.spelled.degree_type());
             self.xml.end("degree");
         }
         if let Some(staff) = staff {
@@ -125,6 +125,52 @@ pub(super) struct ParsedChordSymbol {
 pub(super) struct ChordDegree {
     pub(super) value: u8,
     pub(super) alter: i8,
+    pub(super) spelled: DegreeSpelling,
+}
+
+/// What a chord symbol writes before a degree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DegreeSpelling {
+    /// `C7b9`
+    Bare,
+    /// `Cadd9`
+    Add,
+    /// `C6/9`
+    Slash,
+    /// `C9no3`
+    No,
+    /// `C9omit3`
+    Omit,
+}
+
+impl DegreeSpelling {
+    const WORDS: [Self; 3] = [Self::Add, Self::No, Self::Omit];
+
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Self::Bare => "",
+            Self::Add => "add",
+            Self::Slash => "/",
+            Self::No => "no",
+            Self::Omit => "omit",
+        }
+    }
+
+    /// The MusicXML `<degree-type>`.
+    pub(super) fn degree_type(self) -> &'static str {
+        match self {
+            Self::Bare | Self::Add | Self::Slash => "add",
+            Self::No | Self::Omit => "subtract",
+        }
+    }
+
+    /// The inverse of [`Self::degree_type`] and [`Self::text`].
+    #[cfg(feature = "musicxml-reader")]
+    pub(super) fn from_musicxml(degree_type: &str, text: &str) -> Option<Self> {
+        [Self::Bare, Self::Add, Self::Slash, Self::No, Self::Omit]
+            .into_iter()
+            .find(|spelled| spelled.degree_type() == degree_type && spelled.text() == text)
+    }
 }
 
 /// Chord-quality token table, mirroring abc2xml's `compChordTab` (abc2xml.py,
@@ -133,7 +179,19 @@ pub(super) struct ChordDegree {
 /// matched token determines `<kind>`; this is the closed MusicXML kind enum
 /// that ABC commonly uses. Anything not listed falls back to `major`, matching
 /// abc2xml's `chordTab.get(token, 'major')`.
+///
+/// The minor chords with a major seventh and the signs `°`, `ø` and `Δ` are
+/// croma's own: abc2xml leaves those symbols as plain text.
 const CHORD_QUALITY_TABLE: &[(&str, &str)] = &[
+    ("mmaj7", "major-minor"),
+    ("mMaj7", "major-minor"),
+    ("mM7", "major-minor"),
+    ("°7", "diminished-seventh"),
+    ("°", "diminished"),
+    ("ø7", "half-diminished"),
+    ("ø", "half-diminished"),
+    ("Δ7", "major-seventh"),
+    ("Δ", "major-seventh"),
     // Seventh chords (longest first).
     ("maj7", "major-seventh"),
     ("Maj7", "major-seventh"),
@@ -215,10 +273,12 @@ const SUSPENDED_TABLE: &[(&str, &str)] = &[
 /// chordsym = root accidental? quality? suspended? degree* ("/" bass)?
 /// ```
 ///
+/// croma also reads the degrees abc2xml leaves as plain text: `Cadd9`, `C6/9`,
+/// `C9no3`, `C9omit3`.
+///
 /// Returns `None` (so the symbol is emitted as plain `<words>`) when any part
-/// fails to parse or unconsumed text remains, exactly mirroring abc2xml's
-/// pyparsing behaviour (e.g. `Cadd9`, `Cbb`, `NC` are not harmony). A trailing
-/// parenthesised group is suppressed.
+/// fails to parse or unconsumed text remains (e.g. `Cbb`, `NC` are not
+/// harmony). A trailing parenthesised group is suppressed.
 pub(super) fn parse_chord_symbol(text: &str) -> Option<ParsedChordSymbol> {
     let trimmed = text.trim();
     // A trailing parenthesised group is dropped by abc2xml (`C(no3)` -> major).
@@ -238,7 +298,9 @@ pub(super) fn parse_chord_symbol(text: &str) -> Option<ParsedChordSymbol> {
     let (root, rest) = parse_chord_tone(core)?;
     // The bass `/X` is split off the tail first; the rest before it is the
     // quality + degrees.
-    let (quality_part, bass) = match rest.split_once('/') {
+    let (quality_part, bass) = match rest.rsplit_once('/') {
+        // The slash of `C6/9` starts a degree.
+        Some((head, "9")) if head.ends_with('6') => (rest, None),
         Some((head, bass_text)) => {
             let (bass_tone, bass_rest) = parse_chord_tone(bass_text)?;
             if !bass_rest.is_empty() {
@@ -256,7 +318,16 @@ pub(super) fn parse_chord_symbol(text: &str) -> Option<ParsedChordSymbol> {
     let mut remaining = quality;
     let mut kind = "major";
     let mut matched_any = false;
-    if let Some((token, mapped)) = match_prefix(remaining, CHORD_QUALITY_TABLE) {
+    // `madd9` is a minor chord with an added ninth, not `ma` and "dd9", and
+    // `omit3` is not a diminished `o`.
+    let quality_token = if remaining.starts_with("madd") {
+        Some(("m", "minor"))
+    } else if remaining.starts_with("omit") {
+        None
+    } else {
+        match_prefix(remaining, CHORD_QUALITY_TABLE)
+    };
+    if let Some((token, mapped)) = quality_token {
         kind = mapped;
         matched_any = true;
         remaining = &remaining[token.len()..];
@@ -271,8 +342,19 @@ pub(super) fn parse_chord_symbol(text: &str) -> Option<ParsedChordSymbol> {
     let spelled = quality[..quality.len() - remaining.len()].trim_end();
     let label = format!("{spelled}{group}");
 
-    // Zero or more trailing chord degrees: `[#=b]?(2|4|5|6|7|9|11|13)`.
+    // The slash of `C6/9`, right after the sixth.
     let mut degrees = Vec::new();
+    if matches!(kind, "major-sixth" | "minor-sixth")
+        && let Some(after) = remaining.strip_prefix("/9")
+    {
+        degrees.push(ChordDegree {
+            value: 9,
+            alter: 0,
+            spelled: DegreeSpelling::Slash,
+        });
+        remaining = after;
+    }
+    // Zero or more trailing chord degrees.
     loop {
         let trimmed_remaining = remaining.trim_start();
         match parse_chord_degree(trimmed_remaining) {
@@ -315,9 +397,25 @@ fn match_prefix(
         .map(|(token, mapped)| (*token, *mapped))
 }
 
-/// Parses one chord degree `[#=b]?(2|4|5|6|7|9|11|13)` from the start of `text`,
-/// returning the degree and the unconsumed tail.
+/// Parses one chord degree `add?[#=b]?(2|4|5|6|7|9|11|13)` or `(no|omit)(3|5)`
+/// from the start of `text`, returning the degree and the unconsumed tail.
 fn parse_chord_degree(text: &str) -> Option<(ChordDegree, &str)> {
+    let (spelled, text) = DegreeSpelling::WORDS
+        .into_iter()
+        .find_map(|word| Some((word, text.strip_prefix(word.text())?)))
+        .unwrap_or((DegreeSpelling::Bare, text));
+    if matches!(spelled, DegreeSpelling::No | DegreeSpelling::Omit) {
+        return [(3u8, '3'), (5, '5')]
+            .into_iter()
+            .find_map(|(value, digit)| {
+                let degree = ChordDegree {
+                    value,
+                    alter: 0,
+                    spelled,
+                };
+                Some((degree, text.strip_prefix(digit)?))
+            });
+    }
     let (alter, after_accidental) = match text.as_bytes().first() {
         Some(b'#') => (1, &text[1..]),
         Some(b'b') => (-1, &text[1..]),
@@ -329,7 +427,11 @@ fn parse_chord_degree(text: &str) -> Option<(ChordDegree, &str)> {
         let token = value.to_string();
         if after_accidental.starts_with(&token) {
             return Some((
-                ChordDegree { value, alter },
+                ChordDegree {
+                    value,
+                    alter,
+                    spelled,
+                },
                 &after_accidental[token.len()..],
             ));
         }

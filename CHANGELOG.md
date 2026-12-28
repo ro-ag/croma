@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Chord symbols with an added or omitted degree (`Cadd9`, `C6/9`, `C9no3`), a
+  minor chord with a major seventh (`Cmmaj7`) and the signs `°`, `ø` and `Δ` are
+  exported as `<harmony>`. They were exported as plain text.
+
 ## [1.6.0] - 2026-12-27
 
 ### Added
