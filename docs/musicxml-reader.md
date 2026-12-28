@@ -459,6 +459,11 @@ direction and flushes the buffer onto the **next** timed event (note, rest, or
   `diminuendo` → `crescendo(`/`diminuendo(`, `<wedge type="stop">` → `crescendo)`
   (the writer maps every close form to `stop`), each `<dynamics>` child → its
   same-named ABC dynamic, `<coda>`/`<segno>` → `coda`/`segno`.
+- **Pedal, octave lines, dashes, brackets** → `DecorationAttachment`, named in
+  `musicxml/lines.rs` (`ped`/`ped-up`, `ped(`/`ped)`, `8va(`/`8va)`, …). The end
+  of a line goes on the note it follows, and the writer puts it after that note;
+  where no note has just ended (the start of a bar) it goes on a `Spacer`. Hooks
+  and line styles of a foreign bracket become a plain bracket.
 - **Annotation `<words>`** → `TextAttachment`. The writer strips a leading
   placement prefix (`^`/`_`/`<`/`>`/`@`) from the model text when the annotation
   has a placement, then prints the bare words + a `placement="above"|"below"`

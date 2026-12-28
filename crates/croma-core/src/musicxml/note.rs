@@ -164,6 +164,7 @@ impl<'score> MusicXmlWriter<'score> {
                 let attachments = event.attachments();
                 self.write_harmony_and_directions(attachments, sequence, part);
                 self.write_grace_groups(attachments, sequence, part, &tuplet_numbers);
+                self.write_line_ends(attachments, sequence, part);
                 self.write_backup(pre_backup);
                 cursor = cursor.subtract(pre_backup);
                 self.write_mid_tune_clef(clef, sequence.staff, part);
@@ -218,6 +219,9 @@ impl<'score> MusicXmlWriter<'score> {
             }
             for attachments in chord().flat_map(SequenceEvent::note_attachments) {
                 self.write_after_grace_groups(attachments, sequence, part, &tuplet_numbers);
+            }
+            for attachments in chord().flat_map(SequenceEvent::note_attachments) {
+                self.write_line_ends(attachments, sequence, part);
             }
             if event.advances_time() {
                 cursor = cursor.saturating_add(event.duration());

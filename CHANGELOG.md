@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Pedal marks, octave lines, dashes and brackets, from MusicXML to ABC and back:
+  `!ped!` … `!ped-up!`, `!ped(!` … `!ped)!`, `!8va(!` … `!8va)!` (and `8vb`,
+  `15ma`, `15mb`, `22ma`, `22mb`), `!dashes(!` … `!dashes)!` and `!bracket(!` …
+  `!bracket)!`. They were dropped both ways. An end covers the note it is on, and
+  notes under an octave line keep the pitch that sounds.
+
 ### Fixed
 
 - Chord symbols are no longer printed twice by engravers. The label of a

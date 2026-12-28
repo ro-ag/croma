@@ -85,6 +85,7 @@ impl<'score> MusicXmlWriter<'score> {
                     // Direction-class grace decorations follow the grace note;
                     // directions before a grace run are principal-note prefixes.
                     self.write_harmony_and_directions(&attachments, sequence, part);
+                    self.write_line_ends(&attachments, sequence, part);
                     first_note = false;
                 }
                 GraceEventKind::Rest(rest) => {
@@ -144,6 +145,7 @@ impl<'score> MusicXmlWriter<'score> {
                     // Nothing may stand between the notes of a chord.
                     for attachments in &written {
                         self.write_harmony_and_directions(attachments, sequence, part);
+                        self.write_line_ends(attachments, sequence, part);
                     }
                 }
             }

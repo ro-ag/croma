@@ -18,6 +18,7 @@ mod engrave;
 mod grace;
 mod harmony;
 mod ids;
+mod lines;
 mod lyric;
 pub(crate) mod notation;
 mod note;
@@ -112,6 +113,28 @@ pub const DECORATION_NAMES: &[&str] = &[
     ">(",
     "diminuendo)",
     ">)",
+    // Pedal, octave lines, dashes and brackets.
+    "ped",
+    "ped-up",
+    "ped(",
+    "ped-change",
+    "ped)",
+    "8va(",
+    "8va)",
+    "8vb(",
+    "8vb)",
+    "15ma(",
+    "15ma)",
+    "15mb(",
+    "15mb)",
+    "22ma(",
+    "22ma)",
+    "22mb(",
+    "22mb)",
+    "dashes(",
+    "dashes)",
+    "bracket(",
+    "bracket)",
 ];
 
 pub fn write_score_partwise(score: &Score) -> ParseReport<String> {
