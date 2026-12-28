@@ -15,7 +15,7 @@ use crate::model::{
 /// Something that changes or stands at a bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BarChange {
-    /// From 1.
+    /// From 1; a pickup is bar 0.
     pub bar: u32,
     /// As ABC writes it: `M:3/4`, `K:Eb`, `Q:1/4=90`, `P:A`, `|:`, `:|`, `[1`.
     pub text: String,
@@ -24,7 +24,7 @@ pub struct BarChange {
 /// Bars that are the same, in every voice, as earlier ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Passage {
-    /// From 1.
+    /// From 1; a pickup is bar 0.
     pub first_bar: u32,
     pub last_bar: u32,
     /// The first of the earlier bars.
@@ -40,15 +40,16 @@ pub struct VoiceOutline {
     /// Lowest and highest sounding notes, as `C4`; `None` without any.
     pub range: Option<(String, String)>,
     pub notes: u32,
-    /// The bars it has no note in, from 1.
+    /// The bars it has no note in, from 1; a pickup is bar 0.
     pub silent_bars: Vec<u32>,
     pub has_lyrics: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScoreOutline {
+    /// How many there are, a pickup included.
     pub bars: u32,
-    /// The first bar is a pickup.
+    /// The first bar is a pickup, and has the number 0.
     pub pickup: bool,
     /// Opening meter, key and tempo, as written.
     pub meter: Option<String>,
@@ -81,7 +82,8 @@ impl ScoreOutline {
     pub fn head_text(&self) -> String {
         let mut out = format!("bars: {}", self.bars);
         if self.pickup {
-            out.push_str(" (bar 1 is a pickup)");
+            let last = self.bars.saturating_sub(1);
+            out.push_str(&format!(", 0 to {last} (bar 0 is a pickup)"));
         }
         for (name, value) in [("M", &self.meter), ("K", &self.key), ("Q", &self.tempo)] {
             if let Some(value) = value {
@@ -179,6 +181,23 @@ pub fn outline(score: &Score) -> ScoreOutline {
         })
         .collect();
     found.passages = passages(&contents, &empty);
+    if found.pickup {
+        let silent = found
+            .voices
+            .iter_mut()
+            .flat_map(|voice| &mut voice.silent_bars);
+        let changes = found.changes.iter_mut().map(|change| &mut change.bar);
+        let passages = found.passages.iter_mut().flat_map(|passage| {
+            [
+                &mut passage.first_bar,
+                &mut passage.last_bar,
+                &mut passage.same_as,
+            ]
+        });
+        for bar in silent.chain(changes).chain(passages) {
+            *bar = bar.saturating_sub(1);
+        }
+    }
     found
 }
 

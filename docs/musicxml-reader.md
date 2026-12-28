@@ -508,7 +508,7 @@ is read in `read_note_attachments`.
   still read.
   This round-trips every chord shape the writer emits — majors (`C`), minors (`Dm`),
   sevenths (`Cmaj7`), slash/bass (`G7/B`), altered roots (`F#m7b5`), and added
-  degrees (`C7b9`) — by construction. A non-chord string (e.g. `Cadd9`, `NC`) is
+  degrees (`C7b9`) — by construction. A non-chord string (e.g. `Cbb`, `NC`) is
   **not** emitted as `<harmony>` at all; the writer demotes it to a
   `<direction><words>`, which the S5a direction reader already round-trips (as an
   `annotation` rather than a `chord_symbol` — a valid-but-different `Score` that

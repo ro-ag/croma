@@ -165,7 +165,8 @@ pub struct CheckArgs {
 pub struct AnalyzeArgs {
     /// The ABC file to analyze.
     pub file: PathBuf,
-    /// Only the harmony of these bars, counted from 1: `5` or `5-12`.
+    /// Only the harmony of these bars, counted from 1: `5` or `5-12`. A
+    /// pickup is bar 0.
     #[arg(long, value_parser = parse_bars)]
     pub bars: Option<(u32, u32)>,
     /// Only the harmony of this voice; repeat for several.
@@ -178,7 +179,7 @@ pub struct AnalyzeArgs {
 fn parse_bars(text: &str) -> Result<(u32, u32), String> {
     let (first, last) = text.split_once('-').unwrap_or((text, text));
     match (first.trim().parse(), last.trim().parse()) {
-        (Ok(first), Ok(last)) if 1 <= first && first <= last => Ok((first, last)),
+        (Ok(first), Ok(last)) if first <= last => Ok((first, last)),
         _ => Err("expected a bar such as 5, or a range such as 5-12".to_owned()),
     }
 }

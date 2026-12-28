@@ -54,7 +54,7 @@ fn score(abc: &str) -> Score {
 }
 
 fn text(abc: &str) -> String {
-    analyze_harmony(&score(abc), &HarmonyOptions::default()).to_text(1, u32::MAX)
+    analyze_harmony(&score(abc), &HarmonyOptions::default()).to_text(0, u32::MAX)
 }
 
 fn numerals(abc: &str) -> String {
@@ -77,10 +77,10 @@ fn arpeggios_are_read_as_the_chords_they_break() {
 #[test]
 fn a_chorale_modulates_and_cadences() {
     let text = text(CHORALE);
-    assert!(text.starts_with("keys: 1-6 G; 7-9 D\n"), "{text}");
-    assert!(text.contains("8: D/A I64, b2 A7 V7, b3 D I\n"), "{text}");
+    assert!(text.starts_with("keys: 0-5 G; 6-8 D\n"), "{text}");
+    assert!(text.contains("7: D/A I64, b2 A7 V7, b3 D I\n"), "{text}");
     assert!(
-        text.contains("cadences: 5 HC G; 7 IAC D; 8 PAC D\n"),
+        text.contains("cadences: 4 HC G; 6 IAC D; 7 PAC D\n"),
         "{text}"
     );
 }
@@ -134,11 +134,31 @@ fn one_voice_and_some_bars_can_be_asked_for() {
     let score = score(CHORALE);
     let options = HarmonyOptions::default().voices(vec!["S".to_owned()]);
     assert!(analyze_harmony(&score, &options).implied);
-    let some = analyze_harmony(&score, &HarmonyOptions::default()).to_text(3, 4);
+    let some = analyze_harmony(&score, &HarmonyOptions::default()).to_text(2, 3);
     assert_eq!(
         some,
-        "keys: 3-4 G\n3: Em vi\n4: C IV, b2 G I, b3 D7/F# V65, b4 G I\n"
+        "keys: 2-3 G\n2: Em vi\n3: C IV, b2 G I, b3 D7/F# V65, b4 G I\n"
     );
+}
+
+#[test]
+fn a_pickup_is_bar_zero() {
+    let tune = "X:1\nM:4/4\nL:1/4\nK:C\nV:1\nV:2\n\
+                [V:1] G | c4 | d4 | [K:G] c4 | d4 |]\n[V:2] z | z4 | G4 | [K:G] z4 | G4 |]\n";
+    let text = outline(&score(tune)).to_string();
+    assert!(
+        text.contains("bars: 5, 0 to 4 (bar 0 is a pickup)"),
+        "{text}"
+    );
+    assert!(text.contains("silent in 0-1, 3"), "{text}");
+    assert!(text.contains("at bar: 3 K:G"), "{text}");
+    let harmony = analyze_harmony(&score(tune), &HarmonyOptions::default());
+    assert_eq!((harmony.bars, harmony.last_bar()), (5, 4));
+    assert_eq!(harmony.to_text(0, 0).matches("\n0: ").count(), 1);
+    assert!(has_pickup(&score(tune)));
+    assert!(!has_pickup(&score("X:1\nM:4/4\nL:1/4\nK:C\nCD\n")));
+    // Bar 9 is past the end.
+    assert!(!harmony.to_text(0, 9).contains("5:"));
 }
 
 #[test]

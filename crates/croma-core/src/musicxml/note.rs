@@ -7,6 +7,7 @@ use crate::model::{
 
 use super::engrave::beam::{self, BeamInput, BeamSegment, Meter};
 use super::engrave::stem;
+use super::lines::octave_line_steps;
 use super::{
     FractionExt, MeasureChange, MeasureSequence, MusicXmlWriter, NoteWrite, SequenceEvent,
     TimeModification, TupletNumbers, octave_out_of_range_warning, unsupported_note_type_warning,
@@ -263,7 +264,7 @@ impl<'score> MusicXmlWriter<'score> {
     /// placement) for one sequence. Each hint is populated only when its option (or a
     /// dependent option) is enabled; a beam grouping is always computed when needed
     /// because tuplet brackets and beamed stem direction depend on it.
-    fn build_engrave_plan(&self, sequence: &MeasureSequence<'score>) -> SequencePlan {
+    fn build_engrave_plan(&mut self, sequence: &MeasureSequence<'score>) -> SequencePlan {
         let mut plan = SequencePlan::default();
         let options = self.options;
         let want_tuplet_default =
@@ -280,6 +281,9 @@ impl<'score> MusicXmlWriter<'score> {
         let mut inputs = Vec::new();
         let mut distances: Vec<Vec<i32>> = Vec::new();
         let mut has_stem = Vec::new();
+        // Under an octave line, stems go by where the note is printed.
+        let mut octave_line = self.octave_lines.get(&sequence.voice_number).copied();
+        let mut chord_octave = 0;
         for (index, event) in sequence.events.iter().enumerate() {
             if let SequenceEvent::Timed(timed) = event
                 && let TimedEventKind::ClefChange(change) = &timed.kind
@@ -289,7 +293,8 @@ impl<'score> MusicXmlWriter<'score> {
             if event.is_chord_member() {
                 // A flat chord's other notes; the head's stem is theirs too.
                 if let Some(head) = distances.last_mut() {
-                    head.extend(event_distances(event, clef));
+                    let members = event_distances(event, clef);
+                    head.extend(members.into_iter().map(|at| at + chord_octave));
                 }
                 continue;
             }
@@ -311,11 +316,29 @@ impl<'score> MusicXmlWriter<'score> {
                     .map(|tuplet| tuplet.pair_id)
                     .max(),
             });
-            distances.push(event_distances(event, clef));
+            let line = |end: bool| {
+                attachments
+                    .decorations
+                    .iter()
+                    .filter_map(|decoration| octave_line_steps(&decoration.name))
+                    .rfind(|steps| (*steps == 0) == end)
+            };
+            octave_line = line(false).or(octave_line);
+            let mut here = event_distances(event, clef);
+            for distance in &mut here {
+                *distance += octave_line.unwrap_or(0);
+            }
+            distances.push(here);
+            // The last note of a line is still under it.
+            chord_octave = octave_line.unwrap_or(0);
+            octave_line = line(true).or(octave_line);
             has_stem.push(!is_rest && stem::note_type_has_stem(spelling.note_type));
             unit_indices.push(index);
             clefs.push(clef);
         }
+
+        self.octave_lines
+            .insert(sequence.voice_number.clone(), octave_line.unwrap_or(0));
 
         // The beam grouping (empty groups under a free/unknown meter → per-note stems).
         // The meter is the one the measure opens with, which the writer has not

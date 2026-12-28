@@ -145,6 +145,21 @@ pub(super) fn line_mark(name: &str) -> Option<LineMark> {
     }
 }
 
+/// How many diatonic steps under its pitch an octave line prints a note, for
+/// the decoration that starts it; 0 for the one that ends it.
+pub(super) fn octave_line_steps(name: &str) -> Option<i32> {
+    Some(match name {
+        "8va(" => 7,
+        "8vb(" => -7,
+        "15ma(" => 14,
+        "15mb(" => -14,
+        "22ma(" => 21,
+        "22mb(" => -21,
+        "8va)" | "8vb)" | "15ma)" | "15mb)" | "22ma)" | "22mb)" => 0,
+        _ => return None,
+    })
+}
+
 impl<'score> MusicXmlWriter<'score> {
     pub(super) fn write_line_mark(
         &mut self,

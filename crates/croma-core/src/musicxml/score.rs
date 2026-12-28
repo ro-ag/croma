@@ -191,6 +191,7 @@ impl<'score> MusicXmlWriter<'score> {
         self.active_key = initial_key_for_part(part)
             .cloned()
             .or_else(|| self.score.metadata.key.clone());
+        self.octave_lines.clear();
         self.active_meter = initial_meter_for_part(part)
             .or(self.score.metadata.meter.as_ref())
             .cloned();
