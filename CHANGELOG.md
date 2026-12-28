@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `analysis` and `croma analyze` number bars as a printed page does: a pickup is
-  bar 0 and the first full bar is bar 1. `HarmonyAnalysis` has a `pickup` flag
-  and a `last_bar()`.
+  bar 0 and the first full bar is bar 1. `HarmonyAnalysis` has `pickup()`
+  and `last_bar()`, and `has_pickup` tells it of a score.
 
 ### Fixed
 

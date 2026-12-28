@@ -62,8 +62,6 @@ pub struct ChordSpan {
 pub struct HarmonyAnalysis {
     /// How many there are, a pickup included.
     pub bars: u32,
-    /// The first bar is a pickup, and has the number 0.
-    pub pickup: bool,
     pub keys: Vec<KeySpan>,
     pub chords: Vec<ChordSpan>,
     pub cadences: Vec<Cadence>,
@@ -90,7 +88,6 @@ pub fn analyze_harmony(score: &Score, options: &HarmonyOptions) -> HarmonyAnalys
         .collect();
     let mut analysis = HarmonyAnalysis {
         bars: number(music.bars.len()),
-        pickup: music.bars[0].offset > 0,
         keys: keys
             .iter()
             .map(|region| KeySpan {
@@ -104,7 +101,7 @@ pub fn analyze_harmony(score: &Score, options: &HarmonyOptions) -> HarmonyAnalys
         implied: music.alone && !chords.iter().any(|chord| chord.written),
         chords,
     };
-    if analysis.pickup {
+    if music.bars[0].offset > 0 {
         let keys =
             (analysis.keys.iter_mut()).flat_map(|key| [&mut key.first_bar, &mut key.last_bar]);
         let chords =
@@ -156,9 +153,14 @@ fn beat_text(beat: f64) -> String {
 }
 
 impl HarmonyAnalysis {
+    /// The first bar is a pickup, and has the number 0.
+    pub fn pickup(&self) -> bool {
+        self.keys.first().is_some_and(|key| key.first_bar == 0)
+    }
+
     /// The number of the last bar.
     pub fn last_bar(&self) -> u32 {
-        self.bars.saturating_sub(u32::from(self.pickup))
+        self.bars.saturating_sub(u32::from(self.pickup()))
     }
 
     /// The bars from `first` to `last` (both included) as compact text: keys, one entry a bar with its chords and numerals, cadences,
@@ -224,7 +226,7 @@ impl HarmonyAnalysis {
     fn lines(&self, first: u32, last: u32) -> Vec<(u32, u32, String)> {
         let mut lines: Vec<(u32, u32, String)> = Vec::new();
         let mut next = self.chords.partition_point(|chord| chord.last_bar < first);
-        for bar in first.max(u32::from(!self.pickup))..=last.min(self.last_bar()) {
+        for bar in first.max(u32::from(!self.pickup()))..=last.min(self.last_bar()) {
             let mut text = String::new();
             let mut held = None;
             let from = next;

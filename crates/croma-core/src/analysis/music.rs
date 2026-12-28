@@ -267,7 +267,8 @@ pub(crate) fn bars(score: &Score) -> Vec<Bar> {
         let (beats, beat, compound) = meter;
         let full = beats * beat;
         let len = if length > 0 { length } else { full.max(beat) };
-        let pickup = index == 0 && len < full;
+        // A tune of one bar is one being written, not a pickup to nothing.
+        let pickup = index == 0 && count > 1 && len < full;
         out.push(Bar {
             start,
             len,
@@ -281,6 +282,11 @@ pub(crate) fn bars(score: &Score) -> Vec<Bar> {
         start += len;
     }
     out
+}
+
+/// Whether the first bar of `score` is a pickup, which has the number 0.
+pub fn has_pickup(score: &Score) -> bool {
+    bars(score).first().is_some_and(|bar| bar.offset > 0)
 }
 
 /// Whether the sounds are one tune with nothing against it. A line that

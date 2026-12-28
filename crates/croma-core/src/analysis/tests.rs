@@ -155,6 +155,8 @@ fn a_pickup_is_bar_zero() {
     let harmony = analyze_harmony(&score(tune), &HarmonyOptions::default());
     assert_eq!((harmony.bars, harmony.last_bar()), (5, 4));
     assert_eq!(harmony.to_text(0, 0).matches("\n0: ").count(), 1);
+    assert!(has_pickup(&score(tune)));
+    assert!(!has_pickup(&score("X:1\nM:4/4\nL:1/4\nK:C\nCD\n")));
     // Bar 9 is past the end.
     assert!(!harmony.to_text(0, 9).contains("5:"));
 }

@@ -38,6 +38,7 @@ pub use cadence::{Cadence, CadenceKind};
 pub use chord::{Chord, ChordQuality, Tone};
 pub use harmony::{ChordSpan, HarmonyAnalysis, HarmonyOptions, KeySpan, analyze_harmony};
 pub use key::{Key, Mode};
+pub use music::has_pickup;
 pub use outline::{BarChange, Passage, ScoreOutline, VoiceOutline, outline};
 
 /// `3-5, 8`: bar numbers as ranges.
