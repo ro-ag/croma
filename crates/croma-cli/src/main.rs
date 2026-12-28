@@ -211,7 +211,7 @@ fn run_analyze(args: AnalyzeArgs) -> Result<ExitCode, CliError> {
     let Some(score) = score else {
         return Ok(ExitCode::FAILURE);
     };
-    let (first, last) = bars.unwrap_or((1, u32::MAX));
+    let (first, last) = bars.unwrap_or((0, u32::MAX));
     let options = HarmonyOptions::default().voices(voices);
     print!("{}", outline(&score));
     print!("{}", analyze_harmony(&score, &options).to_text(first, last));

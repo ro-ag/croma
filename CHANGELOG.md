@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `analysis` and `croma analyze` number bars as a printed page does: a pickup is
+  bar 0 and the first full bar is bar 1. `HarmonyAnalysis` has a `pickup` flag
+  and a `last_bar()`.
+
 ### Fixed
 
 - Chord symbols with an added or omitted degree (`Cadd9`, `C6/9`, `C9no3`), a

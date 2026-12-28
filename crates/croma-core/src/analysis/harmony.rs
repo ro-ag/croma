@@ -28,7 +28,7 @@ impl HarmonyOptions {
 /// A stretch of bars in one key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeySpan {
-    /// From 1.
+    /// From 1; a pickup is bar 0.
     pub first_bar: u32,
     pub last_bar: u32,
     pub key: Key,
@@ -39,7 +39,7 @@ pub struct KeySpan {
 /// A chord and where it starts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChordSpan {
-    /// The bar it starts in, from 1.
+    /// The bar it starts in, from 1; a pickup is bar 0.
     pub bar: u32,
     /// The beat it starts on, from 1; 2.5 is halfway through the second.
     pub beat: f64,
@@ -60,7 +60,10 @@ pub struct ChordSpan {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HarmonyAnalysis {
+    /// How many there are, a pickup included.
     pub bars: u32,
+    /// The first bar is a pickup, and has the number 0.
+    pub pickup: bool,
     pub keys: Vec<KeySpan>,
     pub chords: Vec<ChordSpan>,
     pub cadences: Vec<Cadence>,
@@ -85,8 +88,9 @@ pub fn analyze_harmony(score: &Score, options: &HarmonyOptions) -> HarmonyAnalys
         .iter()
         .map(|segment| (segment.start, segment.end))
         .collect();
-    HarmonyAnalysis {
+    let mut analysis = HarmonyAnalysis {
         bars: number(music.bars.len()),
+        pickup: music.bars[0].offset > 0,
         keys: keys
             .iter()
             .map(|region| KeySpan {
@@ -99,7 +103,18 @@ pub fn analyze_harmony(score: &Score, options: &HarmonyOptions) -> HarmonyAnalys
         cadences: cadences(&music, &chords, &times),
         implied: music.alone && !chords.iter().any(|chord| chord.written),
         chords,
+    };
+    if analysis.pickup {
+        let keys =
+            (analysis.keys.iter_mut()).flat_map(|key| [&mut key.first_bar, &mut key.last_bar]);
+        let chords =
+            (analysis.chords.iter_mut()).flat_map(|chord| [&mut chord.bar, &mut chord.last_bar]);
+        let cadences = analysis.cadences.iter_mut().map(|cadence| &mut cadence.bar);
+        for bar in keys.chain(chords).chain(cadences) {
+            *bar = bar.saturating_sub(1);
+        }
     }
+    analysis
 }
 
 fn number(bar: usize) -> u32 {
@@ -141,8 +156,12 @@ fn beat_text(beat: f64) -> String {
 }
 
 impl HarmonyAnalysis {
-    /// The bars from `first` to `last` (from 1, both included) as compact
-    /// text: keys, one entry a bar with its chords and numerals, cadences,
+    /// The number of the last bar.
+    pub fn last_bar(&self) -> u32 {
+        self.bars.saturating_sub(u32::from(self.pickup))
+    }
+
+    /// The bars from `first` to `last` (both included) as compact text: keys, one entry a bar with its chords and numerals, cadences,
     /// and the bars worth a second look.
     pub fn to_text(&self, first: u32, last: u32) -> String {
         let inside = |bar: u32| (first..=last).contains(&bar);
@@ -153,7 +172,8 @@ impl HarmonyAnalysis {
             .filter(|key| key.first_bar <= last && key.last_bar >= first)
             .enumerate()
         {
-            let bars = bar_ranges(key.first_bar.max(first)..=key.last_bar.min(last).min(self.bars));
+            let bars =
+                bar_ranges(key.first_bar.max(first)..=key.last_bar.min(last).min(self.last_bar()));
             let _ = write!(
                 out,
                 "{} {bars} {}",
@@ -204,7 +224,7 @@ impl HarmonyAnalysis {
     fn lines(&self, first: u32, last: u32) -> Vec<(u32, u32, String)> {
         let mut lines: Vec<(u32, u32, String)> = Vec::new();
         let mut next = self.chords.partition_point(|chord| chord.last_bar < first);
-        for bar in first.max(1)..=last.min(self.bars) {
+        for bar in first.max(u32::from(!self.pickup))..=last.min(self.last_bar()) {
             let mut text = String::new();
             let mut held = None;
             let from = next;

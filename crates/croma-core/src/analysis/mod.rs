@@ -9,8 +9,9 @@
 //!   [`uncertain`](ChordSpan::uncertain), with the runner-up.
 //!
 //! Everything here is deterministic and works on sounding pitch: transposing
-//! voices are read at concert pitch and percussion is left out. Bars are
-//! numbered from 1 in the order they are written, the pickup bar included.
+//! voices are read at concert pitch and percussion is left out. Bars have the
+//! numbers a printed page gives them: from 1 in the order they are written,
+//! and a pickup before them is bar 0.
 //!
 //! ```
 //! use croma_core::analysis::{HarmonyOptions, analyze_harmony};
