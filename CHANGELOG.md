@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Chord diagrams, from MusicXML (`<frame>`) to ABC and back: `!frets-x32010!` on
+  the note of a chord symbol, from the lowest string to the highest, with the
+  fingers after a slash (`!frets-133211/134211!`) and dashes between frets of two
+  digits (`!frets-x-10-12-12-11-10!`). They were dropped without a warning.
+
 ## [1.7.0] - 2026-12-28
 
 ### Changed

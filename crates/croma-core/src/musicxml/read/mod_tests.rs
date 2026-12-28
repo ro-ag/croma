@@ -10523,3 +10523,119 @@ fn words_among_the_dynamics_stay_as_words() {
     let abc = write_abc(&read.value, AbcWriteOptions::default());
     assert!(abc.contains("\"_dolce\"!p!"), "{abc}");
 }
+
+/// Reads `xml`, which must be clean, and returns it in ABC.
+fn abc_of(xml: &str) -> String {
+    let read = read_musicxml(xml);
+    assert!(read.diagnostics.is_empty(), "{:?}", read.diagnostics);
+    crate::write_abc(&read.value, crate::AbcWriteOptions::default())
+}
+
+#[test]
+fn chord_diagrams_read_back_as_themselves() {
+    for frets in [
+        "x32010",
+        "x32010/-32-1-",
+        "133211/134211",
+        "x-10-12-12-11-10",
+        "x-10-12-12-11-10/-13421",
+        "133211/b----b",
+        "2x023x/T--13-",
+        "0003",
+        "x24432/-13421",
+        "0-0-0-0-0-12",
+    ] {
+        let abc = format!("X:1\nM:4/4\nL:1/4\nK:C\n\"C\"!frets-{frets}!C D E F|\n");
+        let xml = export(&abc);
+        assert_eq!(xml.matches("<frame>").count(), 1, "{frets}: {xml}");
+        let back = abc_of(&xml);
+        assert!(
+            back.contains(&format!("!frets-{frets}!")),
+            "{frets}: {back}"
+        );
+        assert_eq!(export(&back), xml, "{frets}");
+    }
+}
+
+#[test]
+fn a_chord_diagram_is_a_frame_of_its_harmony() {
+    let xml = export("X:1\nM:4/4\nL:1/4\nK:C\n\"C7/G\"!frets-355353/131141!C D E F|\n");
+    let compact: String = xml.split_whitespace().collect();
+    let string = |number: u8, fret: u8, finger: u8, barre: &str| {
+        let barre = match barre {
+            "" => String::new(),
+            barre => format!("<barretype=\"{barre}\"/>"),
+        };
+        format!(
+            "<frame-note><string>{number}</string><fret>{fret}</fret>\
+             <fingering>{finger}</fingering>{barre}</frame-note>"
+        )
+    };
+    let frame = [
+        string(6, 3, 1, "start"),
+        string(5, 5, 3, ""),
+        string(4, 5, 1, ""),
+        string(3, 3, 1, ""),
+        string(2, 5, 4, ""),
+        string(1, 3, 1, "stop"),
+    ]
+    .concat();
+    assert!(
+        compact.contains(&format!(
+            "</bass><frame><frame-strings>6</frame-strings><frame-frets>4</frame-frets>\
+             <first-fret>3</first-fret>{frame}</frame></harmony>"
+        )),
+        "{xml}"
+    );
+}
+
+#[test]
+fn each_chord_of_a_note_keeps_its_own_diagram() {
+    let abc = "X:1\nM:4/4\nL:1/4\nK:C\n\"C\"\"G\"!frets-none!!frets-320003!C4|\n";
+    let xml = export(abc);
+    let harmonies: Vec<_> = xml.split("<harmony>").skip(1).collect();
+    assert!(!harmonies[0].contains("<frame>"), "{xml}");
+    assert!(harmonies[1].contains("<frame>"), "{xml}");
+    let back = abc_of(&xml);
+    assert!(back.contains("!frets-none!!frets-320003!"), "{back}");
+}
+
+/// Without a chord symbol there is nothing to draw it on.
+#[test]
+fn a_chord_diagram_alone_is_warned_about() {
+    for notes in [
+        "!frets-x32010!C",
+        "\"C\"!frets-x32010!!frets-x32010!C",
+        "\"C\"!frets-x3!z",
+    ] {
+        let abc = format!("X:1\nM:4/4\nL:1/4\nK:C\n{notes} D E F|\n");
+        let found = crate::export_musicxml(&abc)
+            .expect("exports")
+            .diagnostics
+            .len();
+        assert_eq!(found, usize::from(notes != "\"C\"!frets-x3!z"), "{notes}");
+    }
+    let bad = crate::export_musicxml("X:1\nK:C\n\"C\"!frets-x3q!C|\n").expect("exports");
+    assert_eq!(bad.diagnostics.len(), 1, "{:?}", bad.diagnostics);
+}
+
+/// Some programs count the frets of a diagram from the first one drawn.
+#[test]
+fn frets_counted_from_the_first_drawn_are_moved() {
+    let xml = |fret: u8| {
+        format!(
+            "<score-partwise><part-list><score-part id=\"P1\"/></part-list><part id=\"P1\">\
+             <measure number=\"1\"><harmony><root><root-step>C</root-step></root>\
+             <kind>major</kind><frame><frame-strings>6</frame-strings>\
+             <frame-frets>4</frame-frets><first-fret>8</first-fret>\
+             <frame-note><string>6</string><fret>{fret}</fret></frame-note>\
+             <frame-note><string>1</string><fret>0</fret></frame-note></frame></harmony>\
+             <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration>\
+             <type>quarter</type></note></measure></part></score-partwise>"
+        )
+    };
+    for fret in [1, 8] {
+        let abc = abc_of(&xml(fret));
+        assert!(abc.contains("!frets-8xxxx0!"), "{abc}");
+    }
+}
