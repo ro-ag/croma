@@ -2723,10 +2723,10 @@ impl Reader {
 
     /// S5b: invert [`MusicXmlWriter::write_harmony`]. The writer emits a chord
     /// symbol's `<harmony>` (`<root>`, `<kind text="…">`, optional `<bass>`,
-    /// `<degree>`s) from the ABC chord-symbol *string*, and crucially preserves
-    /// that exact original string as the `<kind text="…">` attribute. The reader
-    /// reconstructs croma-owned `<kind text>` directly when it is a complete ABC
-    /// chord symbol on the same root. Foreign MusicXML also uses `text` as a quality
+    /// `<degree>`s) from the ABC chord-symbol *string*, with its spelling of the
+    /// quality as the `<kind text="…">` attribute; [`native_chord_symbol`] puts
+    /// the string together again. croma up to 1.5 wrote the whole string there,
+    /// so a complete ABC chord symbol on the same root is taken as it is. Foreign MusicXML also uses `text` as a quality
     /// suffix (`text="Dim"`, `text="7"`) while the root lives in `<root>`; those
     /// must be synthesised from the tree so ABC receives a complete playable chord
     /// symbol. (The writer only ever emits `<harmony>` when the string parses as a
@@ -2752,10 +2752,13 @@ impl Reader {
             {
                 (text.to_owned(), HarmonyKindText::AbcNative)
             }
-            Some(text) => (
-                self.synthesise_chord_symbol(harmony)?,
-                HarmonyKindText::Text(text.to_owned()),
-            ),
+            Some(text) => {
+                let symbol = self.synthesise_chord_symbol(harmony)?;
+                match native_chord_symbol(&symbol, text, harmony) {
+                    Some(native) => (native, HarmonyKindText::AbcNative),
+                    None => (symbol, HarmonyKindText::Text(text.to_owned())),
+                }
+            }
             None => (
                 self.synthesise_chord_symbol(harmony)?,
                 HarmonyKindText::Textless,
@@ -5161,6 +5164,53 @@ fn is_chord_symbol_of(text: &str, harmony: Node<'_, '_>) -> bool {
         .and_then(|root| child_text(root, "root-step"))
         .and_then(first_upper_letter);
     root_step.is_some() && super::harmony::chord_symbol_root(text) == root_step
+}
+
+/// The ABC chord symbol the writer would spell `harmony` from, when its label
+/// `text` is that chord's own quality (`m7` of `Am7`). `synthesised` is the
+/// same chord in croma's spelling. `None` when writing the symbol again would
+/// not give the same `<harmony>`: its label then needs the carrier.
+fn native_chord_symbol(synthesised: &str, text: &str, harmony: Node<'_, '_>) -> Option<String> {
+    let wanted = parse_chord_symbol(synthesised)?;
+    let kind = child_element(harmony, "kind").and_then(node_text)?;
+    let bare_degrees = children_named(harmony, "degree").all(|degree| {
+        child_element(degree, "degree-type").is_some_and(|kind| {
+            node_text(kind) == Some("add") && kind.attribute("text") == Some("")
+        })
+    });
+    if !bare_degrees || children_named(harmony, "degree").count() != wanted.degrees.len() {
+        return None;
+    }
+    let tone = |step: char, alter: i8| format!("{step}{}", accidental_suffix(alter));
+    let root = tone(wanted.root_step, wanted.root_alter);
+    let bass = wanted.bass_step.map_or_else(String::new, |step| {
+        format!("/{}", tone(step, wanted.bass_alter))
+    });
+    let (quality, group) = match text.find('(') {
+        Some(open) if text.ends_with(')') => text.split_at(open),
+        _ => (text, ""),
+    };
+    let degrees: String = wanted
+        .degrees
+        .iter()
+        .map(|degree| format!("{}{}", degree_accidental(degree.alter), degree.value))
+        .collect();
+    // As in `synthesise_chord_symbol`, a degree may need to be kept apart.
+    ["", " ", " ="].into_iter().find_map(|apart| {
+        if degrees.is_empty() && !apart.is_empty() {
+            return None;
+        }
+        let symbol = format!("{root}{quality}{apart}{degrees}{bass}{group}");
+        parse_chord_symbol(&symbol)
+            .is_some_and(|chord| {
+                chord.kind == kind
+                    && chord.label == text
+                    && (chord.root_step, chord.root_alter) == (wanted.root_step, wanted.root_alter)
+                    && (chord.bass_step, chord.bass_alter) == (wanted.bass_step, wanted.bass_alter)
+                    && chord.degrees == wanted.degrees
+            })
+            .then_some(symbol)
+    })
 }
 
 /// S6d: the numeric value of a `<voice>` string for ordering. A non-numeric

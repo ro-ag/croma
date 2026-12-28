@@ -61,8 +61,8 @@ impl<'score> MusicXmlWriter<'score> {
         }
         self.xml.end("root");
         // A textless `<kind>` carries no `text=`; an explicit `Text("")` is a
-        // distinct empty attribute. An ABC-native chord synthesises the attribute
-        // from its own chord string.
+        // distinct empty attribute. An ABC-native chord prints its own spelling of
+        // the quality only: readers put the root, degrees and bass around it.
         match musicxml_harmony_text {
             HarmonyKindText::Textless => self.xml.text_element("kind", chord.kind),
             HarmonyKindText::Text(value) => {
@@ -71,7 +71,7 @@ impl<'score> MusicXmlWriter<'score> {
             }
             HarmonyKindText::AbcNative => {
                 self.xml
-                    .text_element_attrs("kind", &[("text", text)], chord.kind)
+                    .text_element_attrs("kind", &[("text", chord.label.as_str())], chord.kind)
             }
         }
         if let Some(bass_step) = chord.bass_step {
@@ -84,14 +84,20 @@ impl<'score> MusicXmlWriter<'score> {
             self.xml.end("bass");
         }
         // Trailing chord degrees are emitted as added degrees, mirroring
-        // abc2xml (which only ever produces `degree-type = add`).
+        // abc2xml (which only ever produces `degree-type = add`). ABC spells
+        // them bare (`C7b9`), so an ABC-native chord prints no "add".
+        let degree_attrs: &[(&str, &str)] = match musicxml_harmony_text {
+            HarmonyKindText::AbcNative => &[("text", "")],
+            _ => &[],
+        };
         for degree in &chord.degrees {
             self.xml.start("degree", &[]);
             self.xml
                 .text_element("degree-value", &degree.value.to_string());
             self.xml
                 .text_element("degree-alter", &degree.alter.to_string());
-            self.xml.text_element("degree-type", "add");
+            self.xml
+                .text_element_attrs("degree-type", degree_attrs, "add");
             self.xml.end("degree");
         }
         if let Some(staff) = staff {
@@ -106,16 +112,19 @@ impl<'score> MusicXmlWriter<'score> {
 pub(super) struct ParsedChordSymbol {
     pub(super) root_step: char,
     pub(super) root_alter: i8,
-    bass_step: Option<char>,
-    bass_alter: i8,
-    kind: &'static str,
+    pub(super) bass_step: Option<char>,
+    pub(super) bass_alter: i8,
+    pub(super) kind: &'static str,
+    /// The quality as the symbol spells it, with any parenthesised group:
+    /// `m7` of `Am7/G`, `7sus4`, `(no3)`. Never the root, degrees or bass.
+    pub(super) label: String,
     pub(super) degrees: Vec<ChordDegree>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ChordDegree {
-    value: u8,
-    alter: i8,
+    pub(super) value: u8,
+    pub(super) alter: i8,
 }
 
 /// Chord-quality token table, mirroring abc2xml's `compChordTab` (abc2xml.py,
@@ -213,9 +222,9 @@ const SUSPENDED_TABLE: &[(&str, &str)] = &[
 pub(super) fn parse_chord_symbol(text: &str) -> Option<ParsedChordSymbol> {
     let trimmed = text.trim();
     // A trailing parenthesised group is dropped by abc2xml (`C(no3)` -> major).
-    let core = match trimmed.find('(') {
-        Some(open) if trimmed.ends_with(')') => trimmed[..open].trim_end(),
-        _ => trimmed,
+    let (core, group) = match trimmed.find('(') {
+        Some(open) if trimmed.ends_with(')') => (trimmed[..open].trim_end(), &trimmed[open..]),
+        _ => (trimmed, ""),
     };
 
     // ABC 2.1 §4.18: the chord ROOT is "one of the letters A-G"; only the
@@ -259,6 +268,9 @@ pub(super) fn parse_chord_symbol(text: &str) -> Option<ParsedChordSymbol> {
         remaining = &remaining[token.len()..];
     }
 
+    let spelled = quality[..quality.len() - remaining.len()].trim_end();
+    let label = format!("{spelled}{group}");
+
     // Zero or more trailing chord degrees: `[#=b]?(2|4|5|6|7|9|11|13)`.
     let mut degrees = Vec::new();
     loop {
@@ -286,6 +298,7 @@ pub(super) fn parse_chord_symbol(text: &str) -> Option<ParsedChordSymbol> {
         bass_step: bass.map(|tone| tone.step),
         bass_alter: bass.map(|tone| tone.alter).unwrap_or(0),
         kind,
+        label,
         degrees,
     })
 }
@@ -327,7 +340,7 @@ fn parse_chord_degree(text: &str) -> Option<(ChordDegree, &str)> {
 #[derive(Debug, Clone, Copy)]
 struct ChordTone {
     step: char,
-    alter: i8,
+    pub(super) alter: i8,
 }
 
 /// Parses a chord root/bass tone `[A-G][#b]?` from the start of `text`,

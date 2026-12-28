@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Chord symbols are no longer printed twice by engravers. The label of a
+  `<harmony>` kind now holds only the quality (`m7`), not the whole symbol
+  (`Am7`), which readers put after the root: "AAm7". Added degrees no longer
+  print the word "add". Files with the old label still read, and a foreign
+  label that ABC spells the same way no longer needs its carrier.
+
 ## [1.5.0] - 2026-12-27
 
 ### Added
