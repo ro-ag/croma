@@ -15,6 +15,7 @@ pub(crate) mod attributes;
 mod barline;
 mod direction;
 mod engrave;
+mod frame;
 mod grace;
 mod harmony;
 mod ids;

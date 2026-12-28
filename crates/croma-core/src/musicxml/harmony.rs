@@ -1,3 +1,4 @@
+use super::frame::ChordFrame;
 use super::{MeasureSequence, MusicXmlWriter};
 use crate::model::{HarmonyKindText, Part, TextAttachment};
 
@@ -5,30 +6,34 @@ impl<'score> MusicXmlWriter<'score> {
     pub(crate) fn write_chord_symbol(
         &mut self,
         symbol: &TextAttachment,
+        frame: Option<&ChordFrame>,
         sequence: &MeasureSequence<'score>,
         part: &Part,
     ) {
-        self.write_chord_symbol_text(&symbol.text, &symbol.musicxml_harmony_text, sequence, part);
+        let kind = &symbol.musicxml_harmony_text;
+        self.write_chord_symbol_text(&symbol.text, kind, frame, sequence, part);
     }
 
     pub(crate) fn write_plain_chord_symbol(
         &mut self,
         text: &str,
+        frame: Option<&ChordFrame>,
         sequence: &MeasureSequence<'score>,
         part: &Part,
     ) {
-        self.write_chord_symbol_text(text, &HarmonyKindText::AbcNative, sequence, part);
+        self.write_chord_symbol_text(text, &HarmonyKindText::AbcNative, frame, sequence, part);
     }
 
     fn write_chord_symbol_text(
         &mut self,
         text: &str,
         musicxml_harmony_text: &HarmonyKindText,
+        frame: Option<&ChordFrame>,
         sequence: &MeasureSequence<'score>,
         part: &Part,
     ) {
         let staff = (part.staves.len() > 1).then_some(sequence.staff.value);
-        if self.write_harmony(text, musicxml_harmony_text, staff) {
+        if self.write_harmony(text, musicxml_harmony_text, frame, staff) {
             return;
         }
         let words = text.trim();
@@ -46,6 +51,7 @@ impl<'score> MusicXmlWriter<'score> {
         &mut self,
         text: &str,
         musicxml_harmony_text: &HarmonyKindText,
+        frame: Option<&ChordFrame>,
         staff: Option<u32>,
     ) -> bool {
         let Some(chord) = parse_chord_symbol(text) else {
@@ -99,6 +105,9 @@ impl<'score> MusicXmlWriter<'score> {
             self.xml
                 .text_element_attrs("degree-type", degree_attrs, degree.spelled.degree_type());
             self.xml.end("degree");
+        }
+        if let Some(frame) = frame {
+            self.write_frame(frame);
         }
         if let Some(staff) = staff {
             self.xml.text_element("staff", &staff.to_string());

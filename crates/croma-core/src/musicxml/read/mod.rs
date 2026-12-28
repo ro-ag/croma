@@ -114,6 +114,7 @@ use crate::parse::ParseReport;
 
 use roxmltree::{Document, Node, ParsingOptions};
 
+use super::frame::{self, ChordFrame, FrameString};
 use super::harmony::{ChordDegree, DegreeSpelling, parse_chord_symbol};
 use super::lines::{OpenLines, line_mark};
 use super::notation::tuplet_display_decoration_name;
@@ -1380,12 +1381,31 @@ impl Reader {
                     // belongs to the note it stands before, else to the active
                     // region's voice.
                     if let Some(symbol) = self.read_harmony(child) {
+                        let frame =
+                            child_element(child, "frame").and_then(|frame| self.read_frame(frame));
                         let owner = next_note_voice(child).unwrap_or_else(|| current_voice.clone());
                         let state = voice_state_at(&mut voices, &owner, cursor);
                         // S6e: anchor a new pending run at the current event index
                         // (document order) before buffering, so a surviving run
                         // becomes a Spacer in the right place vs same-onset changes.
                         state.mark_pending_position();
+                        if let Some(frame) = frame {
+                            let frames = state
+                                .pending
+                                .decorations
+                                .iter()
+                                .filter(|decoration| frame::is_frame_decoration(&decoration.name))
+                                .count();
+                            // Those before it that have none.
+                            for _ in frames..state.pending.chord_symbols.len() {
+                                state
+                                    .pending
+                                    .decorations
+                                    .push(named_decoration(frame::NONE));
+                            }
+                            let name = frame.to_decoration();
+                            state.pending.decorations.push(named_decoration(&name));
+                        }
                         state.pending.chord_symbols.push(symbol);
                     }
                 }
@@ -2839,6 +2859,70 @@ impl Reader {
             placement: None,
             musicxml_harmony_text,
         })
+    }
+
+    /// The chord diagram of a `<harmony>`, the inverse of
+    /// [`MusicXmlWriter::write_frame`].
+    fn read_frame(&mut self, node: Node<'_, '_>) -> Option<ChordFrame> {
+        let number = |node, name| child_text(node, name).and_then(|text| text.parse::<u8>().ok());
+        let count = number(node, "frame-strings").map_or(6, usize::from);
+        let mut frame = ChordFrame {
+            strings: vec![FrameString::default(); count],
+        };
+        let mut barre: Option<(usize, u8)> = None;
+        for note in children_named(node, "frame-note") {
+            // String 1 is the highest, the last one here.
+            let at = number(note, "string").and_then(|string| count.checked_sub(string.into()));
+            let (Some(string), Some(fret)) = (
+                at.and_then(|at| frame.strings.get_mut(at)),
+                number(note, "fret"),
+            ) else {
+                continue;
+            };
+            string.fret = Some(fret);
+            string.finger = child_text(note, "fingering").and_then(|text| match text {
+                "1" | "2" | "3" | "4" | "5" => text.chars().next(),
+                "T" | "t" => Some('T'),
+                _ => None,
+            });
+            let end = child_element(note, "barre").and_then(|barre| barre.attribute("type"));
+            match (end, barre, at) {
+                (Some("start"), _, Some(at)) => barre = Some((at, fret)),
+                (Some("stop"), Some((from, of)), Some(at)) if of == fret => {
+                    // The end of a barre with a finger may not repeat it.
+                    let finger = frame.strings[from]
+                        .finger
+                        .or(frame.strings[at].finger)
+                        .unwrap_or('b');
+                    frame.strings[from].finger = Some(finger);
+                    frame.strings[at].finger = Some(finger);
+                    barre = None;
+                }
+                _ => {}
+            }
+        }
+        // Frets count from the nut, but some programs count from the first drawn.
+        let first = number(node, "first-fret").unwrap_or(1);
+        let pressed = |string: &&mut FrameString| string.fret.is_some_and(|fret| fret > 0);
+        if first > 1
+            && frame
+                .strings
+                .iter_mut()
+                .filter(pressed)
+                .all(|string| string.fret < Some(first))
+        {
+            for string in frame.strings.iter_mut().filter(pressed) {
+                string.fret = string.fret.map(|fret| fret.saturating_add(first - 1));
+            }
+        }
+        if frame.is_drawn() {
+            return Some(frame);
+        }
+        self.warn(
+            "musicxml.read.unsupported_frame",
+            "<frame> has no strings to draw; skipped",
+        );
+        None
     }
 
     /// R2c: synthesise an ABC chord-symbol string from a textless functional

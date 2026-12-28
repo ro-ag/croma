@@ -4,6 +4,7 @@ use crate::model::{
     VoiceTimedEvent,
 };
 
+use super::frame::{frame_of, is_frame_decoration};
 use super::lines::line_mark;
 use super::notation::{DirectionSymbol, decoration_notation, symbol_direction};
 use super::{MeasureSequence, MusicXmlWriter, unsupported_decoration_warning};
@@ -147,15 +148,20 @@ impl<'score> MusicXmlWriter<'score> {
         sequence: &MeasureSequence<'score>,
         part: &Part,
     ) {
+        let mut symbols = 0;
         for symbol in &attachments.chord_symbols {
-            self.write_chord_symbol(symbol, sequence, part);
+            let frame = frame_of(attachments, symbols);
+            self.write_chord_symbol(symbol, frame.as_ref(), sequence, part);
+            symbols += 1;
         }
         for symbol in attachments
             .symbols
             .iter()
             .filter(|symbol| symbol.kind == AlignedSymbolKind::ChordSymbol)
         {
-            self.write_plain_chord_symbol(&symbol.text, sequence, part);
+            let frame = frame_of(attachments, symbols);
+            self.write_plain_chord_symbol(&symbol.text, frame.as_ref(), sequence, part);
+            symbols += 1;
         }
         for annotation in &attachments.annotations {
             let text = annotation_text(annotation);
@@ -180,7 +186,14 @@ impl<'score> MusicXmlWriter<'score> {
             );
         }
         for decoration in &attachments.decorations {
-            if let Some(dynamic) = dynamic_decoration(decoration.name.as_str()) {
+            if is_frame_decoration(&decoration.name) {
+                // Written with its chord symbol; without one it has no place.
+                if symbols == 0 {
+                    self.diagnostics
+                        .push(unsupported_decoration_warning(decoration));
+                }
+                symbols = symbols.saturating_sub(1);
+            } else if let Some(dynamic) = dynamic_decoration(decoration.name.as_str()) {
                 self.write_dynamic(decoration, dynamic, sequence, part);
             } else if let Some(direction) = symbol_direction(decoration.name.as_str()) {
                 self.write_direction_type(decoration, direction, sequence, part);
