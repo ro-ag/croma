@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-28
+
 ### Changed
 
 - `analysis` and `croma analyze` number bars as a printed page does: a pickup is
@@ -493,7 +495,8 @@ crates (`croma-core`, `croma-fmt`, `croma-cli`, `croma-lsp`) ship in lockstep at
   writer, reader, formatter, corpus throughput, and LSP latency, with a committed
   reference report in [`docs/benchmarks.md`](docs/benchmarks.md).
 
-[Unreleased]: https://github.com/ro-ag/croma/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/ro-ag/croma/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/ro-ag/croma/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/ro-ag/croma/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/ro-ag/croma/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/ro-ag/croma/compare/v1.3.0...v1.4.0
