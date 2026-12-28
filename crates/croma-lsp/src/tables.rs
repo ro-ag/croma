@@ -634,6 +634,112 @@ pub const DECORATIONS: &[Decoration] = &[
         doc: "Diminuendo hairpin end, the `>)` spelling of `!diminuendo)!`.",
         shorthand: None,
     },
+    // Pedal, octave lines, dashes and brackets.
+    Decoration {
+        name: "ped",
+        doc: "Pedal down, printed as Ped. Release with `!ped-up!`.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "ped-up",
+        doc: "Pedal up (*), at this note.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "ped(",
+        doc: "Start of a pedal line. Close with `!ped)!`.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "ped-change",
+        doc: "Pedal up and down again on a pedal line.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "ped)",
+        doc: "End of a pedal line, after this note.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "8va(",
+        doc: "Start of an 8va line: the notes, written at the pitch that sounds, an octave higher than printed. Close with `!8va)!`.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "8va)",
+        doc: "End of an 8va line, after this note.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "8vb(",
+        doc: "Start of an 8vb line: the notes, written at the pitch that sounds, an octave lower than printed. Close with `!8vb)!`.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "8vb)",
+        doc: "End of an 8vb line, after this note.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "15ma(",
+        doc: "Start of a 15ma line: the notes, written at the pitch that sounds, two octaves higher than printed. Close with `!15ma)!`.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "15ma)",
+        doc: "End of a 15ma line, after this note.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "15mb(",
+        doc: "Start of a 15mb line: the notes, written at the pitch that sounds, two octaves lower than printed. Close with `!15mb)!`.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "15mb)",
+        doc: "End of a 15mb line, after this note.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "22ma(",
+        doc: "Start of a 22ma line: the notes, written at the pitch that sounds, three octaves higher than printed. Close with `!22ma)!`.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "22ma)",
+        doc: "End of a 22ma line, after this note.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "22mb(",
+        doc: "Start of a 22mb line: the notes, written at the pitch that sounds, three octaves lower than printed. Close with `!22mb)!`.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "22mb)",
+        doc: "End of a 22mb line, after this note.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "dashes(",
+        doc: "Start of a dashed line, as after cresc. Close with `!dashes)!`.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "dashes)",
+        doc: "End of a dashed line, after this note.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "bracket(",
+        doc: "Start of a bracket over the music. Close with `!bracket)!`.",
+        shorthand: None,
+    },
+    Decoration {
+        name: "bracket)",
+        doc: "End of a bracket, after this note.",
+        shorthand: None,
+    },
     // The Irish roll: recognised shorthand `~`, normalised to `roll`.
     Decoration {
         name: "roll",

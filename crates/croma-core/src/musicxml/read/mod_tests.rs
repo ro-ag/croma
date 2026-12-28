@@ -10371,3 +10371,147 @@ fn a_whole_symbol_in_the_label_is_still_read() {
     );
     assert_eq!(text, "Am7/G");
 }
+
+/// Pedal, octave lines, dashes and brackets, in the document order a notation
+/// program writes them: an end right after its last note.
+#[test]
+fn direction_lines_survive_the_way_through_abc() {
+    let direction = |inner: &str| {
+        format!(
+            "<direction placement=\"above\"><direction-type>{inner}</direction-type></direction>"
+        )
+    };
+    let note = |step: &str| {
+        format!(
+            "<note><pitch><step>{step}</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>"
+        )
+    };
+    let body = [
+        "<measure number=\"1\"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>".to_owned(),
+        direction("<pedal type=\"start\" line=\"yes\"/>"),
+        direction("<octave-shift type=\"down\" size=\"8\"/>"),
+        note("C"),
+        note("D"),
+        direction("<octave-shift type=\"stop\" size=\"8\"/>"),
+        direction("<dashes type=\"start\"/>"),
+        note("E"),
+        direction("<pedal type=\"change\" line=\"yes\"/>"),
+        note("F"),
+        "</measure><measure number=\"2\">".to_owned(),
+        // Nothing of this bar has sounded yet.
+        direction("<dashes type=\"stop\"/>"),
+        note("G"),
+        direction("<pedal type=\"stop\" line=\"yes\"/>"),
+        direction("<bracket type=\"start\" line-end=\"down\"/>"),
+        note("A"),
+        direction("<bracket type=\"stop\" line-end=\"down\"/>"),
+        "<note><rest/><duration>2</duration><voice>1</voice><type>half</type></note></measure>".to_owned(),
+    ]
+    .concat();
+    let xml = format!(
+        "<score-partwise><part-list><score-part id=\"P1\"><part-name>X</part-name></score-part></part-list><part id=\"P1\">{body}</part></score-partwise>"
+    );
+    let read = read_musicxml(&xml);
+    assert!(read.diagnostics.is_empty(), "{:?}", read.diagnostics);
+    let abc = crate::write_abc(&read.value, crate::AbcWriteOptions::default());
+    let written = export(&abc);
+    let order: Vec<&str> = written
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            ["<pedal", "<octave-shift", "<dashes", "<bracket", "<step"]
+                .iter()
+                .any(|tag| line.starts_with(tag))
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "<pedal type=\"start\" line=\"yes\" sign=\"no\"/>",
+            "<octave-shift type=\"down\" size=\"8\"/>",
+            "<step>C</step>",
+            "<step>D</step>",
+            "<octave-shift type=\"stop\" size=\"8\"/>",
+            "<dashes type=\"start\"/>",
+            "<step>E</step>",
+            "<pedal type=\"change\" line=\"yes\" sign=\"no\"/>",
+            "<step>F</step>",
+            "<dashes type=\"stop\"/>",
+            "<step>G</step>",
+            "<pedal type=\"stop\" line=\"yes\" sign=\"no\"/>",
+            "<bracket type=\"start\" line-end=\"down\" line-type=\"solid\"/>",
+            "<step>A</step>",
+            "<bracket type=\"stop\" line-end=\"down\" line-type=\"solid\"/>",
+        ],
+        "{abc}"
+    );
+}
+
+#[test]
+fn every_line_decoration_reads_back_as_itself() {
+    for (start, end) in [
+        ("ped", "ped-up"),
+        ("ped(", "ped)"),
+        ("8va(", "8va)"),
+        ("8vb(", "8vb)"),
+        ("15ma(", "15ma)"),
+        ("15mb(", "15mb)"),
+        ("22ma(", "22ma)"),
+        ("22mb(", "22mb)"),
+        ("dashes(", "dashes)"),
+        ("bracket(", "bracket)"),
+    ] {
+        let score = assert_idempotent_s5(&format!(
+            "X:1\nM:4/4\nL:1/4\nK:C\n!{start}!C D !{end}!E F|\n"
+        ));
+        let names = |event: usize| -> Vec<String> {
+            let found = &attachments_at(&score, event).decorations;
+            found.iter().map(|mark| mark.name.clone()).collect()
+        };
+        assert_eq!(names(0), [start]);
+        assert_eq!(names(2), [end]);
+    }
+}
+
+/// Lines of a piano's two staves overlap, and each keeps its own end.
+#[test]
+fn lines_on_two_staves_are_numbered_apart() {
+    let abc = "X:1\nM:4/4\nL:1/4\n%%score {R R#2}\nK:C\nV:R\n!8va(!c d !8va)!e f|\nV:R#2 clef=bass\n!8vb(!C, D, E, !8vb)!F,|\n";
+    let xml = export(abc);
+    assert!(
+        xml.contains("<octave-shift type=\"up\" size=\"8\" number=\"2\"/>"),
+        "{xml}"
+    );
+    let read = read_musicxml(&xml);
+    assert!(read.diagnostics.is_empty(), "{:?}", read.diagnostics);
+    assert_eq!(
+        export(&crate::write_abc(
+            &read.value,
+            crate::AbcWriteOptions::default()
+        )),
+        xml
+    );
+}
+
+#[test]
+fn an_end_without_a_start_is_warned_about() {
+    let xml = "<score-partwise><part-list><score-part id=\"P1\"/></part-list><part id=\"P1\"><measure number=\"1\"><direction><direction-type><pedal type=\"stop\"/></direction-type></direction></measure></part></score-partwise>";
+    let read = read_musicxml(xml);
+    assert!(
+        read.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "musicxml.read.unsupported_line"),
+        "{:?}",
+        read.diagnostics
+    );
+}
+
+/// `dolce` set as a dynamic keeps its word and its side of the staff.
+#[test]
+fn words_among_the_dynamics_stay_as_words() {
+    let xml = "<score-partwise><part-list><score-part id=\"P1\"/></part-list><part id=\"P1\"><measure number=\"1\"><direction><direction-type><dynamics><p/><other-dynamics>dolce</other-dynamics></dynamics></direction-type></direction><note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part></score-partwise>";
+    let read = read_musicxml(xml);
+    assert!(read.diagnostics.is_empty(), "{:?}", read.diagnostics);
+    let abc = write_abc(&read.value, AbcWriteOptions::default());
+    assert!(abc.contains("\"_dolce\"!p!"), "{abc}");
+}

@@ -115,6 +115,7 @@ use crate::parse::ParseReport;
 use roxmltree::{Document, Node, ParsingOptions};
 
 use super::harmony::parse_chord_symbol;
+use super::lines::{OpenLines, line_mark};
 use super::notation::tuplet_display_decoration_name;
 
 /// Sentinel span for every model field the reader cannot reconstruct from the
@@ -176,6 +177,8 @@ fn empty_score(diagnostics: Vec<Diagnostic>) -> Score {
 #[derive(Default)]
 struct Reader {
     diagnostics: Vec<Diagnostic>,
+    /// The pedal, octave and other lines open in the part being read.
+    open_lines: OpenLines,
 }
 
 impl Reader {
@@ -920,6 +923,7 @@ impl Reader {
         score_header_key: Option<&KeySignatureModel>,
         score_header_meter: Option<&MeterModel>,
     ) -> PartOutcome {
+        self.open_lines = OpenLines::default();
         let id = part_node.attribute("id").unwrap_or_default().to_owned();
         let entry = part_list.iter().find(|entry| entry.id == id);
         let name = entry
@@ -1469,6 +1473,38 @@ impl Reader {
                         current_voice = voice.clone();
                         let state = voice_state_at(&mut voices, &voice, cursor);
                         let mut attachments = *attachments;
+                        // The end of a line belongs to the note it follows, or
+                        // stands alone where no note has just ended.
+                        if state.grace_builder.is_none() {
+                            let (ends, others) = std::mem::take(&mut attachments.decorations)
+                                .into_iter()
+                                .partition::<Vec<_>, _>(|decoration| {
+                                    line_mark(&decoration.name).is_some_and(|mark| mark.is_end)
+                                });
+                            attachments.decorations = others;
+                            if !ends.is_empty() {
+                                let ended = state
+                                    .last_main_event
+                                    .and_then(|index| state.events.get_mut(index))
+                                    .filter(|event| {
+                                        event.onset.saturating_add(event.duration) == cursor
+                                    });
+                                match ended {
+                                    Some(event) => event.attachments.decorations.extend(ends),
+                                    None => state.events.push(TimedEvent {
+                                        measure: measure_id,
+                                        onset: cursor,
+                                        duration: Fraction::zero(),
+                                        source: READER_SPAN,
+                                        kind: TimedEventKind::Spacer,
+                                        attachments: EventAttachments {
+                                            decorations: ends,
+                                            ..EventAttachments::default()
+                                        },
+                                    }),
+                                }
+                            }
+                        }
                         // Writer-emitted grace decoration directions appear
                         // after the grace note. Directions before a grace run
                         // remain pending for the principal note.
@@ -2469,6 +2505,16 @@ impl Reader {
                     "metronome" if tempo.is_some() => {}
                     "dynamics" => {
                         for dynamic in element_children(element) {
+                            // Words in the place of a dynamic, as `dolce`.
+                            if dynamic.tag_name().name() == "other-dynamics"
+                                && !raw_text(dynamic).trim().is_empty()
+                            {
+                                let below = placement.or(Some("below"));
+                                attachments
+                                    .annotations
+                                    .push(annotation_from_words(dynamic, below));
+                                continue;
+                            }
                             match dynamic_decoration_name(dynamic.tag_name().name()) {
                                 Some(name) => {
                                     attachments
@@ -2515,8 +2561,29 @@ impl Reader {
                     "rehearsal" => {
                         return ParsedDirection::SectionLabel(raw_text(element).to_owned());
                     }
-                    // Other direction-type children (pedal, …) have no model-backed
-                    // inverse the writer emits; left for later work.
+                    name @ ("pedal" | "octave-shift" | "dashes" | "bracket") => {
+                        let read = self.open_lines.read(name, |attribute| {
+                            element.attribute(attribute).map(str::to_owned)
+                        });
+                        match read {
+                            Ok(Some(name)) => {
+                                let usual = line_mark(name).map(|mark| mark.placement);
+                                attachments
+                                    .decorations
+                                    .push(named_decoration_with_placement(
+                                        name,
+                                        placement.filter(|side| Some(*side) != usual),
+                                    ));
+                            }
+                            Ok(None) => {}
+                            Err(message) => self.warn(
+                                "musicxml.read.unsupported_line",
+                                format!("{message}; skipped"),
+                            ),
+                        }
+                    }
+                    // Other direction-type children have no model-backed inverse
+                    // the writer emits; left for later work.
                     other => self.warn(
                         "musicxml.read.unsupported_direction_type",
                         format!("<direction-type> child <{other}> is not reconstructed; skipped"),

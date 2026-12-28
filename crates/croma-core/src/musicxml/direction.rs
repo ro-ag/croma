@@ -4,6 +4,7 @@ use crate::model::{
     VoiceTimedEvent,
 };
 
+use super::lines::line_mark;
 use super::notation::{DirectionSymbol, decoration_notation, symbol_direction};
 use super::{MeasureSequence, MusicXmlWriter, unsupported_decoration_warning};
 
@@ -185,6 +186,11 @@ impl<'score> MusicXmlWriter<'score> {
                 self.write_direction_type(decoration, direction, sequence, part);
             } else if let Some(wedge) = wedge_decoration(decoration.name.as_str()) {
                 self.write_wedge(decoration, wedge, sequence, part);
+            } else if let Some(mark) = line_mark(decoration.name.as_str()) {
+                // An end is written after its note.
+                if !mark.is_end {
+                    self.write_line_mark(decoration, &mark, sequence, part);
+                }
             } else if is_suppressed_decoration(decoration.name.as_str()) {
                 // No clean MusicXML equivalent (e.g. the Irish roll `~`).
                 // abc2xml emits nothing; suppress without a words direction or
@@ -369,7 +375,10 @@ fn placement_name(placement: AnnotationPlacementModel) -> &'static str {
     }
 }
 
-fn decoration_placement(decoration: &DecorationAttachment, default: &'static str) -> &'static str {
+pub(super) fn decoration_placement(
+    decoration: &DecorationAttachment,
+    default: &'static str,
+) -> &'static str {
     decoration.placement.map_or(default, placement_name)
 }
 
