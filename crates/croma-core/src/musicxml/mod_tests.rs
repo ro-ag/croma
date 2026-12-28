@@ -222,7 +222,7 @@ fn chord_symbol_at_line_end_binds_to_note_on_next_line() {
     assert!(
         export
             .musicxml
-            .contains("<kind text=\"Em7\">minor-seventh</kind>")
+            .contains("<kind text=\"m7\">minor-seventh</kind>")
     );
 }
 
@@ -810,7 +810,7 @@ fn quoted_text_volta_extension_exports_ending_and_harmony() {
     assert!(
         export
             .musicxml
-            .contains("<kind text=\"Am7\">minor-seventh</kind>"),
+            .contains("<kind text=\"m7\">minor-seventh</kind>"),
         "harmony after the quoted volta label should still bind to F2:\n{}",
         export.musicxml
     );
@@ -1462,7 +1462,13 @@ fn chord_qualities_map_to_musicxml_kinds_matching_abc2xml() {
         let export =
             export_musicxml(&source).unwrap_or_else(|_| panic!("chord {symbol} should export"));
         assert_balanced_xml(&export.musicxml);
-        let expected = format!("<kind text=\"{symbol}\">{expected_kind}</kind>");
+        // The label is the quality alone; the flat fifth is a degree here.
+        let quality = match symbol {
+            "F#dim" => "dim",
+            "Cmin7b5" => "min7",
+            _ => &symbol[1..],
+        };
+        let expected = format!("<kind text=\"{quality}\">{expected_kind}</kind>");
         assert!(
             export.musicxml.contains(&expected),
             "chord {symbol} should map to {expected_kind}; got:\n{}",
@@ -1483,7 +1489,11 @@ fn power_chord_exports_major_kind_with_add_fifth_degree() {
     assert!(export.musicxml.contains(">major</kind>"));
     assert!(export.musicxml.contains("<degree-value>5</degree-value>"));
     assert!(export.musicxml.contains("<degree-alter>0</degree-alter>"));
-    assert!(export.musicxml.contains("<degree-type>add</degree-type>"));
+    assert!(
+        export
+            .musicxml
+            .contains("<degree-type text=\"\">add</degree-type>")
+    );
 }
 
 #[test]

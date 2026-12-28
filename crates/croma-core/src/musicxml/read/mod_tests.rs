@@ -2934,12 +2934,12 @@ fn assert_idempotent_s5b(abc: &str) -> Score {
 #[test]
 fn harmony_major_reconstructs_chord_symbol_text() {
     // A bare "C" major triad emits <harmony><root><root-step>C</root-step></root>
-    // <kind text="C">major</kind>. The reader must reconstruct a chord_symbols
+    // <kind text="">major</kind>. The reader must reconstruct a chord_symbols
     // TextAttachment whose text re-emits the identical <harmony>.
     let abc = "X:1\nT:H\nM:4/4\nL:1/4\nK:C\n\"C\"C D E F |\n";
     let x1 = export(abc);
     assert!(
-        x1.contains("<kind text=\"C\">major</kind>"),
+        x1.contains("<kind text=\"\">major</kind>"),
         "precondition: a bare C chord emits a major <harmony>"
     );
     let score = assert_idempotent_s5b(abc);
@@ -2955,7 +2955,7 @@ fn harmony_major_reconstructs_chord_symbol_text() {
 fn harmony_minor_reconstructs() {
     let abc = "X:1\nT:H\nM:4/4\nL:1/4\nK:C\n\"Dm\"C D E F |\n";
     let x1 = export(abc);
-    assert!(x1.contains("<kind text=\"Dm\">minor</kind>"));
+    assert!(x1.contains("<kind text=\"m\">minor</kind>"));
     let score = assert_idempotent_s5b(abc);
     assert_eq!(attachments_at(&score, 0).chord_symbols[0].text, "Dm");
 }
@@ -2966,7 +2966,7 @@ fn harmony_seventh_reconstructs() {
     // the inverted kind value) is what the reader recovers, so round-trip is direct.
     let abc = "X:1\nT:H\nM:4/4\nL:1/4\nK:C\n\"Cmaj7\"C D E F |\n";
     let x1 = export(abc);
-    assert!(x1.contains("<kind text=\"Cmaj7\">major-seventh</kind>"));
+    assert!(x1.contains("<kind text=\"maj7\">major-seventh</kind>"));
     let score = assert_idempotent_s5b(abc);
     assert_eq!(attachments_at(&score, 0).chord_symbols[0].text, "Cmaj7");
 }
@@ -2978,8 +2978,7 @@ fn harmony_slash_bass_reconstructs() {
     let abc = "X:1\nT:H\nM:4/4\nL:1/4\nK:C\n\"G7/B\"C D E F |\n";
     let x1 = export(abc);
     assert!(
-        x1.contains("<kind text=\"G7/B\">dominant</kind>")
-            && x1.contains("<bass-step>B</bass-step>"),
+        x1.contains("<kind text=\"7\">dominant</kind>") && x1.contains("<bass-step>B</bass-step>"),
         "precondition: a slash chord emits a <bass> and preserves the text"
     );
     let score = assert_idempotent_s5b(abc);
@@ -2994,7 +2993,7 @@ fn harmony_altered_root_reconstructs() {
     let x1 = export(abc);
     assert!(
         x1.contains("<root-alter>1</root-alter>")
-            && x1.contains("<kind text=\"F#m7b5\">half-diminished</kind>"),
+            && x1.contains("<kind text=\"m7b5\">half-diminished</kind>"),
         "precondition: a sharp-root altered chord emits root-alter and the text"
     );
     let score = assert_idempotent_s5b(abc);
@@ -3239,8 +3238,8 @@ fn foreign_harmony_suffix_text_survives_abc_projection() {
     crate::musicxml::read::complete_score_for_abc(&mut score);
     let abc = write_abc(&score, AbcWriteOptions::default());
     assert!(
-        abc.contains("[I:cr ht text=\"dim\"]\"Bdim\""),
-        "ABC projection must carry the source MusicXML kind@text suffix:\n{abc}"
+        abc.contains("\"Bdim\"") && !abc.contains("[I:cr ht"),
+        "a quality ABC spells the same way needs no carrier:\n{abc}"
     );
 
     let roundtrip = export_musicxml(&abc).expect("projected harmony ABC should export");
@@ -3830,7 +3829,7 @@ fn demoted_chord_symbol_before_harmony_preserves_order() {
     let dir = x1
         .find("<words>tr</words>")
         .expect("a demoted tr direction");
-    let harm = x1.find("<kind text=\"G7\">").expect("a G7 harmony");
+    let harm = x1.find("<kind text=\"7\">").expect("a G7 harmony");
     assert!(
         dir < harm,
         "precondition: the writer emits <direction>tr BEFORE <harmony>G7"
@@ -3858,7 +3857,7 @@ fn harmony_before_demoted_chord_symbol_preserves_order() {
     // order); the fix must NOT regress it.
     let abc = "X:1\nT:R3\nM:4/4\nL:1/4\nK:C\n\"G7\"\"tr\"C D E F |\n";
     let x1 = export(abc);
-    let harm = x1.find("<kind text=\"G7\">").expect("a G7 harmony");
+    let harm = x1.find("<kind text=\"7\">").expect("a G7 harmony");
     let dir = x1
         .find("<words>tr</words>")
         .expect("a demoted tr direction");
@@ -3884,7 +3883,7 @@ fn placement_annotation_before_harmony_stays_annotation() {
     // the canonical one, so it round-trips with the annotation on its own channel.
     let abc = "X:1\nT:R3\nM:4/4\nL:1/4\nK:C\n\"^hi\"\"G7\"C D E F |\n";
     let x1 = export(abc);
-    let harm = x1.find("<kind text=\"G7\">").expect("a G7 harmony");
+    let harm = x1.find("<kind text=\"7\">").expect("a G7 harmony");
     let dir = x1.find("<words>hi</words>").expect("an above hi direction");
     assert!(
         harm < dir && x1.contains("placement=\"above\""),
@@ -3915,7 +3914,7 @@ fn demoted_chord_symbol_before_harmony_in_note_less_measure_round_trips() {
     let dir = x1
         .find("<words>tr</words>")
         .expect("a demoted tr direction");
-    let harm = x1.find("<kind text=\"G7\">").expect("a G7 harmony");
+    let harm = x1.find("<kind text=\"7\">").expect("a G7 harmony");
     assert!(
         dir < harm,
         "precondition: <direction>tr BEFORE <harmony>G7 on the note-less measure"
@@ -10317,4 +10316,58 @@ fn text_with_abc_special_characters_survives_xml_to_abc_to_xml() {
             "missing {expected:?}\nABC:\n{abc}\nXML:\n{again}"
         );
     }
+}
+
+#[test]
+fn a_chord_symbol_comes_back_as_it_was_spelled() {
+    // [symbol, printed quality, symbol read back]
+    for (symbol, label, back) in [
+        ("C", "", "C"),
+        ("Am7", "m7", "Am7"),
+        ("AMin7", "", ""),
+        ("Bb/D", "", "Bb/D"),
+        ("A-7", "-7", "A-7"),
+        ("G7sus4", "7sus4", "G7sus4"),
+        ("C7b9", "7", "C7b9"),
+        ("C7#5b9/E", "7", "C7#5b9/E"),
+        ("F #11", "", "F #11"),
+        ("C =9", "", "C =9"),
+        ("A5", "", "A5"),
+        ("C(no3)", "(no3)", "C(no3)"),
+        ("Dm7/G(no3)", "m7(no3)", "Dm7/G(no3)"),
+    ] {
+        let source = format!("X:1\nM:4/4\nL:1/4\nK:C\n\"{symbol}\"C4|\n");
+        let first = export_musicxml(&source).expect("exports").musicxml;
+        if back.is_empty() {
+            assert!(!first.contains("<harmony>"), "{symbol} is plain text");
+            continue;
+        }
+        assert!(
+            first.contains(&format!("<kind text=\"{label}\">")),
+            "{symbol}:\n{first}"
+        );
+        let mut score = read_musicxml(&first).value;
+        assert_eq!(attachments_at(&score, 0).chord_symbols[0].text, back);
+        crate::musicxml::read::complete_score_for_abc(&mut score);
+        let abc = write_abc(&score, AbcWriteOptions::default());
+        assert!(
+            !abc.contains("[I:cr ht"),
+            "{symbol} needs no carrier:\n{abc}"
+        );
+        let again = export_musicxml(&abc).expect("exports again").musicxml;
+        let harmony = |xml: &str| {
+            let start = xml.find("<harmony>").expect("a harmony");
+            xml[start..xml.find("</harmony>").expect("its end")].to_owned()
+        };
+        assert_eq!(harmony(&first), harmony(&again), "{symbol}");
+    }
+}
+
+#[test]
+fn a_whole_symbol_in_the_label_is_still_read() {
+    // croma up to 1.5 wrote the whole symbol as the label of its quality.
+    let text = foreign_chord_text(
+        "<harmony><root><root-step>A</root-step></root><kind text=\"Am7/G\">minor-seventh</kind><bass><bass-step>G</bass-step></bass></harmony>",
+    );
+    assert_eq!(text, "Am7/G");
 }

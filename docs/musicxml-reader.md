@@ -493,11 +493,14 @@ is read in `read_note_attachments`.
 
 - **Harmony.** The writer derives the entire `<harmony>` tree (`<root>`/`<root-alter>`,
   `<kind text="…">value</kind>`, optional `<bass>`, `<degree>`s) from the ABC
-  chord-symbol *string* — and crucially preserves that exact original string as the
-  **`<kind text="…">` attribute**. The reader therefore reconstructs the
-  `TextAttachment.text` **directly from `text`**, with **no** kind-value→suffix
-  inversion: re-parsing the same string through the writer's `parse_chord_symbol`
-  reproduces the identical `<root>`/`<kind>`/`<bass>`/`<degree>` tree byte-for-byte.
+  chord-symbol *string*, and labels the kind with the string's own spelling of the
+  quality: `m7` for `Am7/G`, empty for `C`. Root, degrees and bass stay in their own
+  elements, because an engraver prints them around the label; degrees say
+  `<degree-type text="">` so that none adds the word "add". The reader puts the string
+  together again and keeps it when writing it gives the same `<harmony>`; any other
+  label is kept beside the chord (`[I:cr ht text=…]`). Before 1.6 the label was the
+  whole string (`text="Am7/G"`), which engravers printed as "AAm7/G/G"; such files
+  still read.
   This round-trips every chord shape the writer emits — majors (`C`), minors (`Dm`),
   sevenths (`Cmaj7`), slash/bass (`G7/B`), altered roots (`F#m7b5`), and added
   degrees (`C7b9`) — by construction. A non-chord string (e.g. `Cadd9`, `NC`) is
