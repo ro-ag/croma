@@ -163,8 +163,9 @@ impl HarmonyAnalysis {
         self.bars.saturating_sub(u32::from(self.pickup()))
     }
 
-    /// The bars from `first` to `last` (both included) as compact text: keys, one entry a bar with its chords and numerals, cadences,
-    /// and the bars worth a second look.
+    /// The bars from `first` to `last` (both included) as compact text: keys,
+    /// one entry a bar with its chords and numerals, cadences, and the bars
+    /// worth a second look.
     pub fn to_text(&self, first: u32, last: u32) -> String {
         let inside = |bar: u32| (first..=last).contains(&bar);
         let mut out = String::from("keys:");

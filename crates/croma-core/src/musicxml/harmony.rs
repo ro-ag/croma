@@ -3,25 +3,28 @@ use super::{MeasureSequence, MusicXmlWriter};
 use crate::model::{HarmonyKindText, Part, TextAttachment};
 
 impl<'score> MusicXmlWriter<'score> {
+    /// Whether the symbol was written as `<harmony>`, with `frame`, and not as
+    /// plain words.
     pub(crate) fn write_chord_symbol(
         &mut self,
         symbol: &TextAttachment,
         frame: Option<&ChordFrame>,
         sequence: &MeasureSequence<'score>,
         part: &Part,
-    ) {
+    ) -> bool {
         let kind = &symbol.musicxml_harmony_text;
-        self.write_chord_symbol_text(&symbol.text, kind, frame, sequence, part);
+        self.write_chord_symbol_text(&symbol.text, kind, frame, sequence, part)
     }
 
+    /// As [`Self::write_chord_symbol`].
     pub(crate) fn write_plain_chord_symbol(
         &mut self,
         text: &str,
         frame: Option<&ChordFrame>,
         sequence: &MeasureSequence<'score>,
         part: &Part,
-    ) {
-        self.write_chord_symbol_text(text, &HarmonyKindText::AbcNative, frame, sequence, part);
+    ) -> bool {
+        self.write_chord_symbol_text(text, &HarmonyKindText::AbcNative, frame, sequence, part)
     }
 
     fn write_chord_symbol_text(
@@ -31,10 +34,10 @@ impl<'score> MusicXmlWriter<'score> {
         frame: Option<&ChordFrame>,
         sequence: &MeasureSequence<'score>,
         part: &Part,
-    ) {
+    ) -> bool {
         let staff = (part.staves.len() > 1).then_some(sequence.staff.value);
         if self.write_harmony(text, musicxml_harmony_text, frame, staff) {
-            return;
+            return true;
         }
         let words = text.trim();
         if !words.is_empty() {
@@ -45,6 +48,7 @@ impl<'score> MusicXmlWriter<'score> {
                 Some(sequence.staff.value),
             );
         }
+        false
     }
 
     pub(crate) fn write_harmony(
@@ -451,7 +455,7 @@ fn parse_chord_degree(text: &str) -> Option<(ChordDegree, &str)> {
 #[derive(Debug, Clone, Copy)]
 struct ChordTone {
     step: char,
-    pub(super) alter: i8,
+    alter: i8,
 }
 
 /// Parses a chord root/bass tone `[A-G][#b]?` from the start of `text`,
