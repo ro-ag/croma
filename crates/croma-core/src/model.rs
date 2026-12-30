@@ -561,8 +561,15 @@ pub struct GraceEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraceEventKind {
     Note(GraceNoteEvent),
-    Rest(RestEvent),
+    Rest(GraceRestEvent),
     Chord(Vec<GraceNoteEvent>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraceRestEvent {
+    pub visibility: RestVisibility,
+    /// As in [`GraceNoteEvent::length_multiplier`].
+    pub length_multiplier: Fraction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

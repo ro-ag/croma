@@ -101,14 +101,14 @@ use crate::model::{
     Accidental, AccidentalMark, AlignedLyric, AnnotationPlacementModel, BarlineKind, ChordEvent,
     ChordMemberEvent, ClefChangeModel, DecorationAttachment, DecorationSourceKind,
     EventAttachments, Fraction, GraceEvent, GraceEventKind, GraceGroupAttachment, GraceNoteEvent,
-    HarmonyKindText, KeyAccidentalModel, KeySignatureModel, LyricControl, Measure, MeasureBarline,
-    MeasureId, MeterModel, MidiInstrumentModel, MusicXmlInstrumentRef, MusicXmlPartInstrumentModel,
-    NoteEvent, Part, PartId, Pitch, RepeatEndingCloseLocation, RepeatEndingCloseModel,
-    RepeatEndingCloseType, RepeatEndingModel, RepeatEndingPartModel, RestEvent, RestVisibility,
-    Score, ScoreDirectiveModel, ScoreDirectiveTokenKindModel, ScoreDirectiveTokenModel,
-    ScoreMetadata, SlurAttachment, SlurRole, Staff, StaffId, TempoBeat, TempoBeatRole, TempoModel,
-    TextAttachment, TextLine, TieAttachment, TieRole, TimedEvent, TimedEventKind, TupletAttachment,
-    TupletRole, Voice, VoiceId, VoicePropertiesModel,
+    GraceRestEvent, HarmonyKindText, KeyAccidentalModel, KeySignatureModel, LyricControl, Measure,
+    MeasureBarline, MeasureId, MeterModel, MidiInstrumentModel, MusicXmlInstrumentRef,
+    MusicXmlPartInstrumentModel, NoteEvent, Part, PartId, Pitch, RepeatEndingCloseLocation,
+    RepeatEndingCloseModel, RepeatEndingCloseType, RepeatEndingModel, RepeatEndingPartModel,
+    RestEvent, RestVisibility, Score, ScoreDirectiveModel, ScoreDirectiveTokenKindModel,
+    ScoreDirectiveTokenModel, ScoreMetadata, SlurAttachment, SlurRole, Staff, StaffId, TempoBeat,
+    TempoBeatRole, TempoModel, TextAttachment, TextLine, TieAttachment, TieRole, TimedEvent,
+    TimedEventKind, TupletAttachment, TupletRole, Voice, VoiceId, VoicePropertiesModel,
 };
 use crate::parse::ParseReport;
 
@@ -2191,9 +2191,14 @@ impl Reader {
             } else {
                 RestVisibility::Visible
             };
+            let length_multiplier = self.read_note_type_fraction(note_node);
             builder.events.push(GraceEvent {
                 source_span: READER_SPAN,
-                kind: GraceEventKind::Rest(RestEvent { visibility }),
+                kind: GraceEventKind::Rest(GraceRestEvent {
+                    visibility,
+                    // Rescaled by `finish`, as a note's is.
+                    length_multiplier,
+                }),
                 slurs,
             });
             return;
@@ -4200,7 +4205,11 @@ impl GraceGroupBuilder {
     /// count-based base unit. `note_count` counts grace *elements* (a chord is
     /// one), matching the writer's `grace_base_unit` selector.
     fn finish(mut self) -> GraceGroupAttachment {
-        let note_count = u32::try_from(self.events.len()).unwrap_or(u32::MAX);
+        // Rests do not count, as when ABC is read.
+        let notes = (self.events.iter())
+            .filter(|event| !matches!(event.kind, GraceEventKind::Rest(_)))
+            .count();
+        let note_count = u32::try_from(notes).unwrap_or(u32::MAX);
         let base_unit = super::grace::grace_base_unit(note_count);
         for event in &mut self.events {
             match &mut event.kind {
@@ -4213,7 +4222,9 @@ impl GraceGroupBuilder {
                             divide_fraction(member.length_multiplier, base_unit);
                     }
                 }
-                GraceEventKind::Rest(_) => {}
+                GraceEventKind::Rest(rest) => {
+                    rest.length_multiplier = divide_fraction(rest.length_multiplier, base_unit);
+                }
             }
         }
         GraceGroupAttachment {
@@ -5534,6 +5545,10 @@ fn complete_pitch_accidentals_for_abc(voice: &mut Voice, header_key: Option<&Key
     // Keyed on the sounding octave, for main and grace notes alike, as the lowering
     // of the emitted ABC keys its own ledger.
 
+    // The pitches tied out of the last note, and its bar. A tie keeps an
+    // accidental over the bar line, so none is written at its end.
+    let mut tied: (u32, Vec<Pitch>) = (0, Vec::new());
+
     for event in &mut voice.events {
         if current_measure != Some(event.measure.index) {
             current_measure = Some(event.measure.index);
@@ -5552,16 +5567,56 @@ fn complete_pitch_accidentals_for_abc(voice: &mut Voice, header_key: Option<&Key
             );
         }
 
+        // A grace note between them may have an accidental of its own.
+        let graced: Vec<char> = (event.attachments.grace_groups.iter())
+            .flat_map(|group| &group.events)
+            .flat_map(|grace| match &grace.kind {
+                GraceEventKind::Note(note) => std::slice::from_ref(note),
+                GraceEventKind::Chord(notes) => notes.as_slice(),
+                GraceEventKind::Rest(_) => &[],
+            })
+            .map(|note| note.pitch.step)
+            .collect();
+        let is_carried = |pitch: &Pitch,
+                          written: Option<&AccidentalMark>,
+                          ties: &[TieAttachment]| {
+            written.is_none()
+                && event.measure.index <= tied.0 + 1
+                && !graced.contains(&pitch.step)
+                && ties.iter().any(|tie| tie.role == TieRole::Stop)
+                && tied.1.iter().any(|from| {
+                    (from.step, from.octave, from.alter) == (pitch.step, pitch.octave, pitch.alter)
+                })
+        };
+        let goes_on = |ties: &[TieAttachment]| ties.iter().any(|tie| tie.role == TieRole::Start);
+        let mut tied_on = None;
         match &mut event.kind {
-            TimedEventKind::Note(note) => complete_note_accidental_for_abc(
-                note.pitch,
-                note.pitch.octave,
-                &mut note.written_accidental,
-                current_key.as_ref(),
-                &mut measure_accidentals,
-            ),
+            TimedEventKind::Note(note) => {
+                let ties = &event.attachments.ties;
+                tied_on = Some(goes_on(ties).then_some(note.pitch).into_iter().collect());
+                if !is_carried(&note.pitch, note.written_accidental.as_ref(), ties) {
+                    complete_note_accidental_for_abc(
+                        note.pitch,
+                        note.pitch.octave,
+                        &mut note.written_accidental,
+                        current_key.as_ref(),
+                        &mut measure_accidentals,
+                    );
+                }
+            }
+            TimedEventKind::Rest(_) => tied_on = Some(Vec::new()),
             TimedEventKind::Chord(chord) => {
+                tied_on = Some(
+                    (chord.members.iter())
+                        .filter(|member| goes_on(&member.attachments.ties))
+                        .map(|member| member.pitch)
+                        .collect(),
+                );
                 for member in &mut chord.members {
+                    let ties = &member.attachments.ties;
+                    if is_carried(&member.pitch, member.written_accidental.as_ref(), ties) {
+                        continue;
+                    }
                     complete_note_accidental_for_abc(
                         member.pitch,
                         member.pitch.octave,
@@ -5575,6 +5630,9 @@ fn complete_pitch_accidentals_for_abc(voice: &mut Voice, header_key: Option<&Key
                 current_key = Some(key.clone());
             }
             _ => {}
+        }
+        if let Some(pitches) = tied_on {
+            tied = (event.measure.index, pitches);
         }
 
         if abc_pitch_anchor {

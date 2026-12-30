@@ -1,6 +1,6 @@
 use crate::model::{
     EventAttachments, Fraction, GraceEvent, GraceEventKind, GraceGroupAttachment, GraceNoteEvent,
-    Part,
+    Part, RestEvent,
 };
 
 use super::note::EventEngrave;
@@ -90,11 +90,15 @@ impl<'score> MusicXmlWriter<'score> {
                 }
                 GraceEventKind::Rest(rest) => {
                     let attachments = grace_rest_attachments(group, event, first_note);
+                    let duration = grace_display_duration(group.note_count, rest.length_multiplier);
+                    let rest = RestEvent {
+                        visibility: rest.visibility,
+                    };
                     self.write_note(
                         NoteWrite {
                             pitch: None,
-                            rest: Some(rest),
-                            duration: grace_base_unit(group.note_count),
+                            rest: Some(&rest),
+                            duration,
                             source: event.source_span,
                             written_accidental: None,
                             attachments: &attachments,

@@ -259,6 +259,9 @@ fn bare_carriage_returns_end_lines() {
 #[test]
 fn a_leading_byte_order_mark_is_kept() {
     assert_eq!(fmt("\u{feff}X:1\nK:C\nC  D|\n"), "\u{feff}X:1\nK:C\nC D|\n");
+    // A later one is not the file's own and does not become it.
+    let stray = "\n\u{feff}X:1\nK:C\nC D|\n";
+    assert_eq!(fmt(stray), stray);
 }
 
 /// A `%` opens an ABC comment and a `"…"` is an annotation; neither is an
