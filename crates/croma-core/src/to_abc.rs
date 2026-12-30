@@ -2161,10 +2161,13 @@ fn grace_str(group: &crate::model::GraceGroupAttachment, shift: i8) -> String {
                 out.push_str(&pitch_str(&shifted(&note.pitch, shift)));
                 out.push_str(&length_ratio_str(note.length_multiplier));
             }
-            GraceEventKind::Rest(rest) => out.push(match rest.visibility {
-                RestVisibility::Visible => 'z',
-                RestVisibility::Invisible => 'x',
-            }),
+            GraceEventKind::Rest(rest) => {
+                out.push(match rest.visibility {
+                    RestVisibility::Visible => 'z',
+                    RestVisibility::Invisible => 'x',
+                });
+                out.push_str(&length_ratio_str(rest.length_multiplier));
+            }
             GraceEventKind::Chord(members) => {
                 out.push('[');
                 for note in members {

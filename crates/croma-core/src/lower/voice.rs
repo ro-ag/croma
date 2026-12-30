@@ -6,8 +6,8 @@ use crate::lower::{
 use crate::model::{
     Accidental, AccidentalMark, AlignedLyric, AnnotationPlacementModel, BarlineKind,
     DecorationAttachment, DecorationSourceKind, Event, EventAttachments, Fraction, GraceEvent,
-    GraceEventKind, GraceGroupAttachment, GraceNoteEvent, HarmonyKindText, LoweredEventAtom,
-    LoweredEventAtomKind, MusicXmlInstrumentRef, Pitch, RepeatEndingCloseModel, RestEvent,
+    GraceEventKind, GraceGroupAttachment, GraceNoteEvent, GraceRestEvent, HarmonyKindText,
+    LoweredEventAtom, LoweredEventAtomKind, MusicXmlInstrumentRef, Pitch, RepeatEndingCloseModel,
     SlurAttachment, SlurRole, TextAttachment, TupletAttachment, TupletRole, VoiceId,
     VoicePropertiesModel,
 };
@@ -1812,8 +1812,9 @@ fn grace_event_model(
         }),
         GraceElementSyntax::Rest(rest) => Some(GraceEvent {
             source_span: rest.span,
-            kind: GraceEventKind::Rest(RestEvent {
+            kind: GraceEventKind::Rest(GraceRestEvent {
                 visibility: rest.visibility,
+                length_multiplier: length_multiplier(rest.length.as_ref()),
             }),
             slurs: Vec::new(),
         }),

@@ -10639,3 +10639,39 @@ fn frets_counted_from_the_first_drawn_are_moved() {
         assert!(abc.contains("!frets-8xxxx0!"), "{abc}");
     }
 }
+
+/// A tie keeps an accidental over the bar line: written again at its end, it
+/// would be printed there too.
+#[test]
+fn an_accidental_is_not_written_again_at_the_end_of_a_tie() {
+    for (music, wanted) in [
+        ("^C4- | C2 ^C2", "^C8- | C4 ^C4"),
+        (
+            "[^F^A]4- | [FA]4- | [FA]2 F2",
+            "[^F-^A-]8 | [F-A-]8 | [FA]4 F4",
+        ),
+        ("^d4- | d2- d2- | {/a}d4", "^d8- | d4- d4- | {/a}d8"),
+        // Without the tie, or with a grace note in the way, it is needed.
+        ("^C4 | ^C4", "^C8 | ^C8"),
+        ("^c4- | {=c}^c4", "^c8- | {=c}^c8"),
+    ] {
+        let source = format!("X:1\nM:4/4\nL:1/4\nK:C\n{music} |\n");
+        let xml = export(&source);
+        let mut score = read_musicxml(&xml).value;
+        crate::musicxml::read::complete_score_for_abc(&mut score);
+        let abc = crate::write_abc(&score, crate::AbcWriteOptions::default());
+        assert!(abc.contains(wanted), "{abc}");
+        assert_eq!(export(&abc), xml, "{abc}");
+    }
+}
+
+#[test]
+fn rests_among_grace_notes_keep_their_length() {
+    for music in ["{z2c}C", "{cz}D", "{z}E", "{c/z/d}F", "{x3c2}G"] {
+        let source = format!("X:1\nM:1/4\nL:1/8\nK:C\n{music}2 |\n");
+        let xml = export(&source);
+        let abc = abc_of(&xml);
+        assert!(abc.contains(music), "{abc}");
+        assert_eq!(export(&abc), xml, "{abc}");
+    }
+}

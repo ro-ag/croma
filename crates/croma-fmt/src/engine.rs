@@ -36,8 +36,11 @@ pub(crate) fn format(source: &str, options: ParseOptions) -> String {
         };
 
         if line.is_empty() {
-            // Blank line: collapse runs, never emit a leading blank.
-            pending_blank = !out.is_empty();
+            // Blank line: collapse runs, never emit a leading blank. One ahead
+            // of a stray BOM stays: at the start of the file the BOM would
+            // turn into the file's own, and the text would read differently.
+            pending_blank = !out.is_empty()
+                || (lines.line_text(index + 1)).is_some_and(|next| next.starts_with('\u{feff}'));
             continue;
         }
 

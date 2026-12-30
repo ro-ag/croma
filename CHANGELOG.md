@@ -7,8 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-30
+
+### Changed
+
+- `croma-core`: a rest among grace notes is a `GraceRestEvent`, with its length. It
+  was a `RestEvent`.
+
 ### Fixed
 
+- Rests among grace notes (`{z2c}`) keep their length, in MusicXML and back.
+- `musicxml2abc` does not write an accidental again at the end of a tie over a bar
+  line. It was printed there when the ABC went back to MusicXML.
+- Notes in a grace group with a rest keep their length when read from MusicXML.
+- `croma fmt` leaves a byte order mark that is not at the start of the file where
+  it is.
 - Grace notes after the last note of a tune are kept when no bar line follows,
   as with `!trill!A4{GA}` at the end. They were dropped with a warning, and
   `musicxml2abc` writes tunes that end this way.
@@ -515,7 +528,8 @@ crates (`croma-core`, `croma-fmt`, `croma-cli`, `croma-lsp`) ship in lockstep at
   writer, reader, formatter, corpus throughput, and LSP latency, with a committed
   reference report in [`docs/benchmarks.md`](docs/benchmarks.md).
 
-[Unreleased]: https://github.com/ro-ag/croma/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/ro-ag/croma/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/ro-ag/croma/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/ro-ag/croma/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/ro-ag/croma/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/ro-ag/croma/compare/v1.5.0...v1.6.0
