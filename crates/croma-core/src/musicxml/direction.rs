@@ -4,7 +4,7 @@ use crate::model::{
     VoiceTimedEvent,
 };
 
-use super::frame::{frame_of, is_frame_decoration};
+use super::frame::{self, frame_of, is_frame_decoration};
 use super::lines::line_mark;
 use super::notation::{DirectionSymbol, decoration_notation, symbol_direction};
 use super::{MeasureSequence, MusicXmlWriter, unsupported_decoration_warning};
@@ -148,20 +148,20 @@ impl<'score> MusicXmlWriter<'score> {
         sequence: &MeasureSequence<'score>,
         part: &Part,
     ) {
-        let mut symbols = 0;
+        // For each chord symbol, whether it was written as one.
+        let mut symbols = Vec::new();
         for symbol in &attachments.chord_symbols {
-            let frame = frame_of(attachments, symbols);
-            self.write_chord_symbol(symbol, frame.as_ref(), sequence, part);
-            symbols += 1;
+            let frame = frame_of(attachments, symbols.len());
+            symbols.push(self.write_chord_symbol(symbol, frame.as_ref(), sequence, part));
         }
         for symbol in attachments
             .symbols
             .iter()
             .filter(|symbol| symbol.kind == AlignedSymbolKind::ChordSymbol)
         {
-            let frame = frame_of(attachments, symbols);
-            self.write_plain_chord_symbol(&symbol.text, frame.as_ref(), sequence, part);
-            symbols += 1;
+            let frame = frame_of(attachments, symbols.len());
+            let text = &symbol.text;
+            symbols.push(self.write_plain_chord_symbol(text, frame.as_ref(), sequence, part));
         }
         for annotation in &attachments.annotations {
             let text = annotation_text(annotation);
@@ -185,14 +185,18 @@ impl<'score> MusicXmlWriter<'score> {
                 Some(sequence.staff.value),
             );
         }
+        let mut symbols = symbols.into_iter();
         for decoration in &attachments.decorations {
             if is_frame_decoration(&decoration.name) {
                 // Written with its chord symbol; without one it has no place.
-                if symbols == 0 {
+                let lost = match symbols.next() {
+                    Some(written) => !written && decoration.name != frame::NONE,
+                    None => true,
+                };
+                if lost {
                     self.diagnostics
                         .push(unsupported_decoration_warning(decoration));
                 }
-                symbols = symbols.saturating_sub(1);
             } else if let Some(dynamic) = dynamic_decoration(decoration.name.as_str()) {
                 self.write_dynamic(decoration, dynamic, sequence, part);
             } else if let Some(direction) = symbol_direction(decoration.name.as_str()) {

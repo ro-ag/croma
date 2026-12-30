@@ -1862,11 +1862,8 @@ fn barline_str(kind: BarlineKind) -> &'static str {
         BarlineKind::Dotted => ".|",
         BarlineKind::Dashed => "|",
         BarlineKind::Invisible => "[|]",
-        // Initial emits as a plain bar: it never renders a <barline> element
-        // and segments measures exactly like Regular, so `|` is structurally
-        // faithful. The Initial+RepeatStart split pair is re-joined as `[|:`
-        // above.
-        BarlineKind::Initial => "|",
+        // The Initial+RepeatStart split pair is re-joined as `[|:` above.
+        BarlineKind::Initial => "[|",
         // Liberal must re-parse as Liberal: an empty measure between `|` and a
         // Liberal is preserved, while between two plain `|` it is coalesced
         // away — so substituting `|` can drop a measure. The original liberal

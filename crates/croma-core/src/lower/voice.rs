@@ -1492,6 +1492,10 @@ impl LoweringState {
     }
 
     pub(crate) fn finish_open_constructs(&mut self) {
+        // The end closes the last bar as a bar line does, so graces after its
+        // last note are looked at before that note is out of reach.
+        self.attach_pending_grace_groups_to_previous_note();
+        self.attach_pending_grace_groups_to_previous_note_if_measure_complete();
         self.finish_pending_broken_at_boundary();
         self.finish_pending_tie_at_boundary(self.source_span);
         for layer in std::mem::take(&mut self.parked_layers) {
@@ -1512,7 +1516,6 @@ impl LoweringState {
             self.diagnostics
                 .push(dangling_quoted_text_warning(text.span));
         }
-        self.attach_pending_grace_groups_to_previous_note();
         // Same for a grace group with no following or previous note to decorate
         // (§4.12).
         for group in std::mem::take(&mut self.pending_grace_groups) {

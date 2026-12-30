@@ -298,10 +298,20 @@ impl<'score> MusicXmlWriter<'score> {
                 }
                 continue;
             }
+            let attachments = event.attachments();
+            let line = |end: bool| {
+                attachments
+                    .decorations
+                    .iter()
+                    .filter_map(|decoration| octave_line_steps(&decoration.name))
+                    .rfind(|steps| (*steps == 0) == end)
+            };
+            octave_line = line(false).or(octave_line);
             if !event.advances_time() {
+                // A line may start or end where no note does.
+                octave_line = line(true).or(octave_line);
                 continue;
             }
-            let attachments = event.attachments();
             let time_modification = chord_time_modification(attachments);
             let spelling = note_spelling(event.duration(), time_modification);
             let is_rest = event.is_rest();
@@ -316,14 +326,6 @@ impl<'score> MusicXmlWriter<'score> {
                     .map(|tuplet| tuplet.pair_id)
                     .max(),
             });
-            let line = |end: bool| {
-                attachments
-                    .decorations
-                    .iter()
-                    .filter_map(|decoration| octave_line_steps(&decoration.name))
-                    .rfind(|steps| (*steps == 0) == end)
-            };
-            octave_line = line(false).or(octave_line);
             let mut here = event_distances(event, clef);
             for distance in &mut here {
                 *distance += octave_line.unwrap_or(0);

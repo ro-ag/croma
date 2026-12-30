@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Grace notes after the last note of a tune are kept when no bar line follows,
+  as with `!trill!A4{GA}` at the end. They were dropped with a warning, and
+  `musicxml2abc` writes tunes that end this way.
+- `musicxml2abc` and `write_abc` keep the bar line `[|`. It became `|`.
+- A chord diagram on a symbol that is not a chord (`"NC"!frets-x32010!`) is
+  reported. It was dropped without a warning.
+- `ExportOptions::engrave`: an octave line that starts or ends on a `y` space
+  turns the stems of the right notes.
+
 ## [1.8.0] - 2026-12-28
 
 ### Added

@@ -1272,4 +1272,37 @@ fn stems_under_an_octave_line_follow_the_printed_note() {
     );
     assert_eq!(stems("c !8vb(!E, F, G, | A, G, !8vb)![E,G,] c |"), printed);
     assert_eq!(stems("c !8va(!!8va)!e F G | A G [EG] c |"), printed);
+    // The line may start and end on spaces, which are no notes.
+    assert_eq!(stems("c !8va(!y e f g | a g [eg] !8va)!y c |"), printed);
+}
+
+/// Graces after the last note of a tune need no bar line to be kept.
+#[test]
+fn graces_that_end_a_tune_go_with_its_last_note() {
+    for notes in [
+        "!trill!A4({GA})",
+        "!trill!A4{GA}",
+        "A4[I:cr ag]{GA}",
+        "A8 {GA}",
+    ] {
+        for end in ["", "\n", "|", "|]\n"] {
+            let source = format!("X:1\nM:4/4\nL:1/8\nK:C\n{notes}{end}");
+            let export = export_musicxml(&source).expect("export succeeds");
+            let xml = export.musicxml;
+            assert_eq!(count(&xml, "<grace"), 2, "{source:?}");
+        }
+    }
+}
+
+/// A chord diagram is part of a `<harmony>`; a symbol that is not one has none.
+#[test]
+fn a_chord_diagram_that_cannot_be_written_is_reported() {
+    let warnings = |notes: &str| {
+        let source = format!("X:1\nM:4/4\nL:1/4\nK:C\n{notes}|\n");
+        let export = export_musicxml(&source).expect("export succeeds");
+        export.diagnostics.len()
+    };
+    assert_eq!(warnings("\"C\"!frets-x32010!C4"), 0);
+    assert_eq!(warnings("\"NC\"!frets-x32010!C4"), 1);
+    assert_eq!(warnings("\"NC\"\"C\"!frets-none!!frets-x32010!C4"), 0);
 }
